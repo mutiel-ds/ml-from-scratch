@@ -17,7 +17,7 @@ enough to reuse.
 |---|---|---|
 | Linear regression | `mlfs.linear_model.LinearRegression` | Done |
 | Ridge regression | `mlfs.linear_model.Ridge` | Done |
-| Logistic regression (binary) | `mlfs.linear_model.LogisticRegression` | Done |
+| Logistic regression (binary and multiclass) | `mlfs.linear_model.LogisticRegression` | Done |
 | k-nearest neighbors | `mlfs.neighbors` | Planned |
 | k-means | `mlfs.cluster.KMeans` | Planned |
 | Decision tree (CART) | `mlfs.tree` | Planned |
@@ -66,8 +66,9 @@ why it stays stable with nearly collinear features, and benchmarks its three
 solvers.
 
 [`examples/logistic_regression.py`](examples/logistic_regression.py) classifies
-string labels, shows the effect of regularization and feature scaling, and
-explains why separable data needs `alpha > 0`.
+string labels with two and three classes (softmax), shows the effect of
+regularization and feature scaling, and explains why separable data needs
+`alpha > 0`.
 
 ## Design
 

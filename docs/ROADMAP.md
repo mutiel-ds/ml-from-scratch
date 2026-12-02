@@ -38,7 +38,7 @@ What the first session taught us, now reflected in `CLAUDE.md` and the
 |---|---|---|---|
 | Ridge regression (`solve`, augmented `lstsq`, gradient descent) | `mlfs.linear_model` | `ridge` | Done |
 | Logistic regression (binary, L2, gradient descent) | `mlfs.linear_model` | `logistic-regression` | Done |
-| Multiclass logistic regression (softmax; `coef_` becomes `(n_classes, n_features)`) | `mlfs.linear_model` | `logistic-multiclass` | Next |
+| Multiclass logistic regression (softmax; `coef_` is `(1, n_features)` for two classes, `(n_classes, n_features)` otherwise) | `mlfs.linear_model` | `logistic-multiclass` | Done |
 | k-nearest neighbors | `mlfs.neighbors` | `knn` | Planned |
 | k-means (k-means++ init) | `mlfs.cluster` | `kmeans` | Planned |
 | Decision tree (CART) | `mlfs.tree` | `decision-tree` | Planned |
@@ -68,8 +68,11 @@ estimator.
 | Mini-batch stochastic gradient descent with `random_state` | `mlfs.utils._optimize` | Planned |
 | Standardization transformer (`StandardScaler`) | `mlfs.preprocessing` | Planned |
 | One-vs-rest wrapper for any binary classifier | `mlfs.multiclass` | Planned |
+| `check_estimator` also checks classifiers on three or more classes (today it generates two-class labels only) | `mlfs.utils.estimator_checks` | Planned |
 
 Why later: plain gradient descent is 25 to 250 times slower than
 scikit-learn's L-BFGS in `examples/logistic_regression.py`, but a faster
 solver serves every iterative model, so it is built once, after the Phase 2
-algorithms give the library more breadth.
+algorithms give the library more breadth. It also fixes a usability gap:
+multiclass `LogisticRegression` often needs more than the default
+`max_iter=1000` with plain gradient descent.
