@@ -196,16 +196,16 @@ def _encode_labels(y: NDArray[Any]) -> tuple[NDArray[Any], NDArray[np.intp]]:
 class LogisticRegression(BaseClassifier):
     r"""Logistic regression with L2 regularization.
 
-    Models the probability of the positive class (the second of the sorted
-    class labels) as
+    **Two classes.** The probability of the positive class (the second of the
+    sorted class labels) is modelled as
 
     .. math::
 
         P(y = 1 \mid x) = \sigma(x^\top w + b),
-        \qquad \sigma(z) = \frac{1}{1 + e^{-z}} .
+        \qquad \sigma(z) = \frac{1}{1 + e^{-z}} ,
 
-    The parameters are found by minimizing the average log-loss (binary
-    cross-entropy) plus an L2 penalty on the weights:
+    and the parameters minimize the average log-loss (binary cross-entropy)
+    plus an L2 penalty on the weights:
 
     .. math::
 
@@ -215,21 +215,52 @@ class LogisticRegression(BaseClassifier):
         \right],
         \qquad p_i = \sigma(x_i^\top w + b).
 
-    The intercept :math:`b` is deliberately not penalized. The loss is convex:
-    with respect to :math:`w` its Hessian is
-    :math:`\frac{1}{n} X^\top \mathrm{diag}(p_i (1 - p_i)) X
-    + \frac{\alpha}{n} I`, which is positive semidefinite, and the penalty
-    term :math:`\frac{\alpha}{n} I` applies to the weights only, never to
-    :math:`b`. So gradient descent reaches the global minimum, but there is no
-    closed form because setting the gradient to zero is a nonlinear equation
-    in :math:`w`.
+    **Three or more classes** (softmax, or multinomial, regression). Each class
+    :math:`k` has its own weights :math:`w_k` and intercept :math:`b_k`, the
+    rows of :math:`W` and the entries of :math:`b`:
 
-    Unlike in linear regression, centering the data cannot remove the
-    intercept, so :math:`(w, b)` is optimized as a single parameter vector.
+    .. math::
+
+        p_{ik} = \frac{e^{z_{ik}}}{\sum_{j=1}^{K} e^{z_{ij}}},
+        \qquad z_{ik} = x_i^\top w_k + b_k .
+
+    With one-hot targets (:math:`y_{ik} = 1` if sample :math:`i` belongs to
+    class :math:`k`, else 0), the loss is the penalized average cross-entropy
+
+    .. math::
+
+        L(W, b) = \frac{1}{n} \left[
+        -\sum_{i=1}^{n} \sum_{k=1}^{K} y_{ik} \log p_{ik}
+        + \frac{\alpha}{2} \lVert W \rVert_F^2
+        \right].
+
+    **Relation between the two.** For :math:`K = 2`, softmax gives
+    :math:`p_{i2} = \sigma(z_{i2} - z_{i1})`, the sigmoid model with
+    :math:`w = w_2 - w_1`, so a single row of parameters is enough. The
+    penalties differ: the cheapest softmax weights with that difference are
+    :math:`w_2 = -w_1 = w / 2`, whose penalty is half of
+    :math:`\lVert w \rVert^2`. A two-class softmax with ``alpha`` therefore
+    equals the sigmoid model with ``alpha / 2``. This class uses the sigmoid
+    model for two classes, as scikit-learn does.
+
+    **Uniqueness.** Adding the same vector to every :math:`w_k` and the same
+    number to every :math:`b_k` leaves all probabilities unchanged. With
+    :math:`\alpha > 0` the penalty singles out the weights whose rows sum to
+    zero. The intercepts are not penalized, so they remain defined only up to
+    a common constant. Gradient descent starting from zero keeps both
+    :math:`\sum_k w_k = 0` and :math:`\sum_k b_k = 0`, because the gradients
+    sum to zero over the classes.
+
+    Both losses are convex, so gradient descent approaches the global minimum,
+    but there is no closed form because setting the gradient to zero gives
+    nonlinear equations. Unlike in linear regression, centering the data cannot
+    remove the intercept, so weights and intercepts are optimized together.
 
     On linearly separable data the unpenalized loss has no minimizer (the
     weights grow without bound), so keep ``alpha > 0`` there. Gradient descent
     is also sensitive to the scale of the features: standardize them first.
+    Problems with several classes often need more than the default
+    ``max_iter``.
 
     Parameters
     ----------
@@ -275,6 +306,22 @@ class LogisticRegression(BaseClassifier):
     array([0, 1])
     >>> model.predict_proba([[0.0]]).round(3)
     array([[0.5, 0.5]])
+
+    With three classes there is one row of parameters per class:
+
+    >>> X = [[-3.0], [0.0], [3.0]]
+    >>> model = LogisticRegression(max_iter=10_000)
+    >>> model = model.fit(X, ["low", "mid", "top"])
+    >>> model.coef_.shape
+    (3, 1)
+    >>> model.predict(X)
+    array(['low', 'mid', 'top'], dtype='<U3')
+
+    Identical samples carry no information to tell the classes apart:
+
+    >>> model = LogisticRegression().fit([[0.0], [0.0], [0.0]], [0, 1, 2])
+    >>> model.predict_proba([[5.0]]).round(3)
+    array([[0.333, 0.333, 0.333]])
     """
 
     coef_: FloatArray

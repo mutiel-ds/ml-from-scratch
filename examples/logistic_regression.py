@@ -3,13 +3,14 @@
 Run with ``uv run python examples/logistic_regression.py``.
 
 1. Classify two noisy clusters, with string labels, and read probabilities.
-2. How the penalty ``alpha`` shrinks the weights and softens the probabilities.
-3. Why features must be scaled: gradient descent needs far more iterations
+2. Classify three clusters (softmax regression): one row of weights per class.
+3. How the penalty ``alpha`` shrinks the weights and softens the probabilities.
+4. Why features must be scaled: gradient descent needs far more iterations
    (or fails to converge) on features of very different magnitudes.
-4. Linearly separable data: without a penalty the weights grow without bound.
-5. Agreement with scikit-learn's ``LogisticRegression`` when it is installed.
-6. A benchmark times ``fit`` here, and scikit-learn's when it is installed, on
-   problems of growing size.
+5. Linearly separable data: without a penalty the weights grow without bound.
+6. Agreement with scikit-learn's ``LogisticRegression`` when it is installed.
+7. A benchmark times ``fit`` here, and scikit-learn's when it is installed, on
+   binary problems of growing size.
 """
 
 import time
@@ -35,6 +36,18 @@ def make_clusters(
     return X, y
 
 
+def make_three_clusters(
+    n_samples: int = 300,
+) -> tuple[NDArray[np.float64], NDArray[np.str_]]:
+    """Three overlapping Gaussian clusters labelled "cat", "dog" and "fox"."""
+    rng = np.random.default_rng(2)
+    kind = rng.integers(0, 3, size=n_samples)
+    centers = np.array([[-2.0, 0.0], [2.0, 0.0], [0.0, 2.5]])
+    X = centers[kind] + rng.normal(size=(n_samples, 2))
+    y = np.array(["cat", "dog", "fox"])[kind]
+    return X, y
+
+
 def standardize(X: NDArray[np.float64]) -> NDArray[np.float64]:
     """Give every feature mean 0 and standard deviation 1."""
     result: NDArray[np.float64] = (X - X.mean(axis=0)) / X.std(axis=0)
@@ -56,6 +69,25 @@ def show_classification() -> None:
             f"  x = {point}: P(cat) = {proba[0]:.3f}, P(dog) = {proba[1]:.3f}"
             f" -> {label}"
         )
+
+
+def show_multiclass() -> None:
+    """With three classes each one gets its own weights and intercept."""
+    X, y = make_three_clusters()
+    model = LogisticRegression(max_iter=10_000).fit(X, y)
+
+    print("\nThree classes (softmax regression)")
+    print(f"  classes_ = {model.classes_}")
+    print(f"  coef_ has shape {model.coef_.shape}: one row per class")
+    print(f"  its rows sum to zero: {np.abs(model.coef_.sum(axis=0)).max():.1e}")
+    print(f"  accuracy = {model.score(X, y):.3f}")
+    for point in ([-2.0, 0.0], [0.0, 0.8], [0.0, 3.0]):
+        proba = model.predict_proba([point])[0]
+        shown = ", ".join(
+            f"P({name}) = {p:.3f}"
+            for name, p in zip(model.classes_, proba, strict=True)
+        )
+        print(f"  x = {point}: {shown} -> {model.predict([point])[0]}")
 
 
 def show_regularization() -> None:
@@ -129,6 +161,26 @@ def compare_with_sklearn() -> None:
         print("  (scikit-learn not installed: skipping the reference)")
 
 
+def compare_multiclass_with_sklearn() -> None:
+    """Compare the largest difference in probabilities on three classes."""
+    X, y = make_three_clusters()
+    ours = LogisticRegression(
+        alpha=1.0, learning_rate=0.5, max_iter=100_000, tol=1e-10
+    ).fit(X, y)
+
+    print("\nAgreement with scikit-learn on three classes (alpha=1)")
+    try:
+        # scikit-learn is only a dev dependency, so this part is optional.
+        from sklearn.linear_model import LogisticRegression as SklearnLogReg
+
+        # newton-cg reaches a tight tolerance more reliably than lbfgs.
+        reference = SklearnLogReg(C=1.0, solver="newton-cg", tol=1e-10).fit(X, y)
+        gap = np.abs(ours.predict_proba(X) - reference.predict_proba(X)).max()
+        print(f"  largest difference between predicted probabilities: {gap:.1e}")
+    except ImportError:
+        print("  (scikit-learn not installed: skipping the reference)")
+
+
 def best_time(func: Callable[[], object], repeats: int = 5) -> float:
     """Return the fastest of ``repeats`` runs of ``func``, in milliseconds.
 
@@ -178,10 +230,12 @@ def benchmark(n_samples: int, n_features: int) -> None:
 def main() -> None:
     """Run all the demonstrations and the benchmark."""
     show_classification()
+    show_multiclass()
     show_regularization()
     show_scaling()
     show_separable_data()
     compare_with_sklearn()
+    compare_multiclass_with_sklearn()
 
     for n_samples, n_features in [(100, 3), (2_000, 10), (20_000, 30)]:
         benchmark(n_samples, n_features)
