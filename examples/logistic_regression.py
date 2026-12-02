@@ -104,7 +104,7 @@ def show_separable_data() -> None:
             model = LogisticRegression(alpha=alpha, max_iter=5000).fit(X, y)
         status = "warned (not converged)" if caught else "converged"
         print(
-            f"  alpha={alpha}: w = {model.coef_[0]:.3f} after "
+            f"  alpha={alpha}: w = {model.coef_[0, 0]:.3f} after "
             f"{model.n_iter_} iterations, {status}"
         )
 
@@ -115,7 +115,7 @@ def compare_with_sklearn() -> None:
     ours = LogisticRegression(alpha=1.0, max_iter=100_000, tol=1e-10).fit(X, y)
 
     print("\nAgreement with scikit-learn (alpha=1, i.e. C=1)")
-    print(f"  mlfs:    w = {np.round(ours.coef_, 6)}  b = {ours.intercept_:.6f}")
+    print(f"  mlfs:    w = {np.round(ours.coef_[0], 6)}  b = {ours.intercept_[0]:.6f}")
     try:
         # scikit-learn is only a dev dependency, so this part is optional.
         from sklearn.linear_model import LogisticRegression as SklearnLogReg

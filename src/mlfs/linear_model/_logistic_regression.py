@@ -167,10 +167,11 @@ class LogisticRegression(BaseClassifier):
 
     Attributes
     ----------
-    coef_ : ndarray of shape (n_features,)
-        Estimated weights.
-    intercept_ : float
-        Estimated intercept; 0.0 if ``fit_intercept=False``.
+    coef_ : ndarray of shape (1, n_features)
+        Estimated weights, as one row, the layout scikit-learn uses for binary
+        problems.
+    intercept_ : ndarray of shape (1,)
+        Estimated intercept; zero if ``fit_intercept=False``.
     classes_ : ndarray of shape (2,)
         The sorted class labels. ``classes_[1]`` is the positive class, the
         one whose probability the model estimates.
@@ -193,7 +194,7 @@ class LogisticRegression(BaseClassifier):
     """
 
     coef_: FloatArray
-    intercept_: float
+    intercept_: FloatArray
     classes_: NDArray[Any]
     n_features_in_: int
     n_iter_: int
@@ -274,8 +275,8 @@ class LogisticRegression(BaseClassifier):
             tol=self.tol,
         )
 
-        self.coef_ = params[:n_features]
-        self.intercept_ = float(params[n_features]) if self.fit_intercept else 0.0
+        self.coef_ = params[:n_features].reshape(1, n_features)
+        self.intercept_ = params[n_features:] if self.fit_intercept else np.zeros(1)
         self.classes_ = classes
         self.n_features_in_ = n_features
         return self
@@ -307,7 +308,7 @@ class LogisticRegression(BaseClassifier):
         check_is_fitted(self)
         X_checked = check_array(X)
         check_n_features(X_checked, self.n_features_in_)
-        scores: FloatArray = X_checked @ self.coef_ + self.intercept_
+        scores: FloatArray = X_checked @ self.coef_[0] + self.intercept_[0]
         return scores
 
     def predict_proba(self, X: ArrayLike) -> FloatArray:

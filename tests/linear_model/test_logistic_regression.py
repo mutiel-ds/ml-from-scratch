@@ -191,8 +191,8 @@ def test_fit_with_identical_samples_and_balanced_labels_keeps_zero_parameters() 
 
     # At w = b = 0 every p = 0.5, so p - y = [0.5, -0.5] and both gradients
     # are 0: the start is already optimal and no step is taken.
-    np.testing.assert_allclose(model.coef_, [0.0], atol=1e-12)
-    assert model.intercept_ == pytest.approx(0.0, abs=1e-12)
+    np.testing.assert_allclose(model.coef_, [[0.0]], atol=1e-12)
+    np.testing.assert_allclose(model.intercept_, [0.0], atol=1e-12)
     assert model.n_iter_ == 0
 
 
@@ -206,8 +206,8 @@ def test_fit_one_step_moves_parameters_along_negative_gradient() -> None:
 
     # Gradient at 0 is [-0.5, 0] (see the gradient tests), so one step of
     # size 0.1 gives [0 - 0.1*(-0.5), 0 - 0.1*0] = [0.05, 0].
-    np.testing.assert_allclose(model.coef_, [0.05])
-    assert model.intercept_ == pytest.approx(0.0, abs=1e-12)
+    np.testing.assert_allclose(model.coef_, [[0.05]])
+    np.testing.assert_allclose(model.intercept_, [0.0], atol=1e-12)
     assert model.n_iter_ == 1
 
 
@@ -217,14 +217,24 @@ def test_fit_with_string_labels_stores_sorted_classes() -> None:
     np.testing.assert_array_equal(model.classes_, ["no", "yes"])
 
 
-def test_fit_without_intercept_sets_intercept_zero_and_one_weight_per_feature() -> None:
+@pytest.mark.parametrize("fit_intercept", [True, False], ids=["intercept", "no-int"])
+def test_fit_on_binary_data_stores_one_row_of_parameters(fit_intercept: bool) -> None:
+    X = [[1.0, 2.0], [-1.0, 0.5], [2.0, -1.0]]
+    y = [1, 0, 1]
+
+    model = LogisticRegression(fit_intercept=fit_intercept).fit(X, y)
+
+    assert model.coef_.shape == (1, 2)
+    assert model.intercept_.shape == (1,)
+
+
+def test_fit_without_intercept_sets_intercept_to_zero() -> None:
     X = [[1.0, 2.0], [-1.0, 0.5], [2.0, -1.0]]
     y = [1, 0, 1]
 
     model = LogisticRegression(fit_intercept=False).fit(X, y)
 
-    assert model.coef_.shape == (2,)
-    assert model.intercept_ == 0.0
+    np.testing.assert_array_equal(model.intercept_, [0.0])
 
 
 def test_fit_sets_number_of_features() -> None:
@@ -241,8 +251,8 @@ def _model_with_parameters(
 ) -> LogisticRegression:
     """Build a fitted model by hand, so prediction is tested without ``fit``."""
     model = LogisticRegression()
-    model.coef_ = np.array([coef])
-    model.intercept_ = intercept
+    model.coef_ = np.array([[coef]])
+    model.intercept_ = np.array([intercept])
     model.classes_ = np.array(classes)
     model.n_features_in_ = 1
     return model
@@ -339,9 +349,12 @@ def test_fit_matches_sklearn_on_noisy_data(
 
     # Both solvers are iterative and stop on a gradient tolerance, so the
     # parameters agree only to the solvers' accuracy (observed: below 1e-7).
-    np.testing.assert_allclose(ours.coef_, reference.coef_[0], rtol=1e-6, atol=1e-6)
+    # strict=True also checks that the shapes are the same.
     np.testing.assert_allclose(
-        ours.intercept_, reference.intercept_[0], rtol=1e-6, atol=1e-6
+        ours.coef_, reference.coef_, rtol=1e-6, atol=1e-6, strict=True
+    )
+    np.testing.assert_allclose(
+        ours.intercept_, reference.intercept_, rtol=1e-6, atol=1e-6
     )
     np.testing.assert_allclose(
         ours.predict_proba(X), reference.predict_proba(X), rtol=1e-6, atol=1e-6
@@ -391,14 +404,14 @@ def test_fit_with_swapped_labels_negates_the_parameters(
 ) -> None:
     model = LogisticRegression(alpha=alpha, **_FIT_KWARGS)  # type: ignore[arg-type]
 
-    original = model.fit(_X_FIXED, y).coef_.copy(), model.intercept_
-    swapped = model.fit(_X_FIXED, 1 - y).coef_.copy(), model.intercept_
+    original = model.fit(_X_FIXED, y).coef_.copy(), model.intercept_.copy()
+    swapped = model.fit(_X_FIXED, 1 - y).coef_.copy(), model.intercept_.copy()
 
     # sigmoid(-z) = 1 - sigmoid(z): swapping the classes mirrors the whole
     # optimization, so (w, b) -> (-w, -b). Gradient descent follows the exact
     # mirrored path, so only round-off separates the two results.
     np.testing.assert_allclose(swapped[0], -original[0], atol=1e-9)
-    assert swapped[1] == pytest.approx(-original[1], abs=1e-9)
+    np.testing.assert_allclose(swapped[1], -original[1], atol=1e-9)
 
 
 @_FEW_EXAMPLES
@@ -491,8 +504,8 @@ def test_fit_with_a_single_sample_raises_value_error() -> None:
 def test_fit_with_a_single_feature_works() -> None:
     model = LogisticRegression().fit([[-2.0], [-1.0], [1.0], [2.0]], [0, 0, 1, 1])
 
-    assert model.coef_.shape == (1,)
-    assert model.coef_[0] > 0  # larger x makes the positive class more likely
+    assert model.coef_.shape == (1, 1)
+    assert model.coef_[0, 0] > 0  # larger x makes the positive class more likely
 
 
 def test_fit_on_separable_data_without_penalty_warns_and_grows_the_weight() -> None:
@@ -504,7 +517,7 @@ def test_fit_on_separable_data_without_penalty_warns_and_grows_the_weight() -> N
     # No finite weight minimizes the loss: it keeps increasing, so the run
     # ends at max_iter. Each step adds lr * (1 - sigmoid(w)) / 2 > 0.
     assert model.n_iter_ == 100
-    assert model.coef_[0] > 1.0
+    assert model.coef_[0, 0] > 1.0
 
 
 def test_fit_on_separable_data_with_penalty_converges() -> None:
@@ -512,7 +525,7 @@ def test_fit_on_separable_data_with_penalty_converges() -> None:
 
     # The penalty gives the loss a finite minimizer, so no warning is raised
     # (pytest would turn one into an error) and the weight stays moderate.
-    assert 0.0 < model.coef_[0] < 5.0
+    assert 0.0 < model.coef_[0, 0] < 5.0
     assert model.n_iter_ < 1000
 
 
@@ -539,5 +552,5 @@ def test_refit_replaces_everything_learned_from_the_previous_data() -> None:
     model.fit([[-2.0], [-1.0], [1.0], [2.0]], ["no", "no", "yes", "yes"])
 
     assert model.n_features_in_ == 1
-    assert model.coef_.shape == (1,)
+    assert model.coef_.shape == (1, 1)
     np.testing.assert_array_equal(model.classes_, ["no", "yes"])
