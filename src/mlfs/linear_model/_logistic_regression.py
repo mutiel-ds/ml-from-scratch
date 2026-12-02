@@ -22,6 +22,33 @@ def _sigmoid(z: FloatArray) -> FloatArray:
     return np.where(z < 0, e / (1 + e), 1 / (1 + e))
 
 
+def _softmax(Z: FloatArray) -> FloatArray:
+    r"""Turn each row of scores into class probabilities.
+
+    .. math::
+
+        p_{ik} = \frac{e^{z_{ik}}}{\sum_{j} e^{z_{ij}}}
+
+    Adding a constant to a whole row leaves the result unchanged, so the row
+    maximum is subtracted first: the largest exponential is then
+    :math:`e^0 = 1`, which can neither overflow nor leave a zero denominator.
+
+    Parameters
+    ----------
+    Z : ndarray of shape (n_samples, n_classes)
+        Linear scores (logits). Not modified.
+
+    Returns
+    -------
+    P : ndarray of shape (n_samples, n_classes)
+        Probabilities; each row sums to 1.
+    """
+    # keepdims gives shape (n_samples, 1), which broadcasts across the columns.
+    exp = np.exp(Z - Z.max(axis=1, keepdims=True))
+    P: FloatArray = exp / exp.sum(axis=1, keepdims=True)
+    return P
+
+
 def _gradient(
     params: FloatArray,
     X: FloatArray,

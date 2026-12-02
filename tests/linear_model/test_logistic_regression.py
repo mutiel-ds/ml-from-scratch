@@ -12,7 +12,12 @@ from sklearn.linear_model import LogisticRegression as SklearnLogisticRegression
 from mlfs._typing import FloatArray
 from mlfs.exceptions import ConvergenceWarning, NotFittedError
 from mlfs.linear_model import LogisticRegression
-from mlfs.linear_model._logistic_regression import _encode_labels, _gradient, _sigmoid
+from mlfs.linear_model._logistic_regression import (
+    _encode_labels,
+    _gradient,
+    _sigmoid,
+    _softmax,
+)
 from mlfs.utils.estimator_checks import check_estimator
 
 # --- Contract ---------------------------------------------------------------
@@ -79,6 +84,64 @@ def test_sigmoid_at_extreme_inputs_saturates_without_warnings() -> None:
     # atol is needed because assert_allclose's default is relative: it would
     # reject any tiny result when comparing with an exact 0.
     np.testing.assert_allclose(sigma, [0.0, 1.0], atol=1e-300)
+
+
+# --- Softmax ----------------------------------------------------------------
+
+
+def test_softmax_with_equal_scores_gives_uniform_probabilities() -> None:
+    Z = np.zeros((1, 3))
+
+    P = _softmax(Z)
+
+    # Every exponential is 1, so each class gets 1 / 3.
+    np.testing.assert_allclose(P, [[1 / 3, 1 / 3, 1 / 3]])
+
+
+def test_softmax_normalizes_each_row_separately() -> None:
+    Z = np.log([[1.0, 2.0, 3.0], [5.0, 4.0, 1.0]])
+
+    P = _softmax(Z)
+
+    # e^{ln a} = a, so each row is a / sum(a): the sums are 6 and 10.
+    np.testing.assert_allclose(P, [[1 / 6, 2 / 6, 3 / 6], [0.5, 0.4, 0.1]])
+
+
+def test_softmax_with_two_classes_is_the_sigmoid_of_the_score_difference() -> None:
+    Z = np.array([[0.0, np.log(3.0)]])
+
+    P = _softmax(Z)
+
+    # sigmoid(ln 3) = 3 / 4 for the second class, 1 / 4 for the first.
+    np.testing.assert_allclose(P, [[0.25, 0.75]])
+
+
+@pytest.mark.parametrize("shift", [-1000.0, -3.0, 5.0, 1000.0])
+def test_softmax_is_unchanged_by_adding_a_constant_to_a_row(shift: float) -> None:
+    Z = np.log([[1.0, 2.0, 3.0]]) + shift
+
+    P = _softmax(Z)
+
+    # The factor e^shift cancels between numerator and denominator. Rounding
+    # z + 1000 loses about 1e-13 of relative precision, within the default rtol.
+    np.testing.assert_allclose(P, [[1 / 6, 2 / 6, 3 / 6]])
+
+
+def test_softmax_at_extreme_scores_saturates_without_warnings() -> None:
+    Z = np.array([[1000.0, 0.0, -1000.0]])
+
+    # pytest turns any overflow or invalid-value RuntimeWarning into an error.
+    P = _softmax(Z)
+
+    np.testing.assert_allclose(P, [[1.0, 0.0, 0.0]], atol=1e-300)
+
+
+def test_softmax_does_not_modify_its_input() -> None:
+    Z = np.array([[1.0, 2.0, 3.0]])
+
+    _softmax(Z)
+
+    np.testing.assert_array_equal(Z, [[1.0, 2.0, 3.0]])
 
 
 # --- Gradient ---------------------------------------------------------------
