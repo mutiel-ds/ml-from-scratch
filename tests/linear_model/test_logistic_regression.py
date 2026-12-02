@@ -12,7 +12,14 @@ from sklearn.linear_model import LogisticRegression as SklearnLogisticRegression
 from mlfs._typing import FloatArray
 from mlfs.exceptions import ConvergenceWarning, NotFittedError
 from mlfs.linear_model import LogisticRegression
-from mlfs.linear_model._logistic_regression import _encode_labels, _gradient, _sigmoid
+from mlfs.linear_model._logistic_regression import (
+    _encode_labels,
+    _gradient,
+    _sigmoid,
+    _softmax,
+    _softmax_gradient,
+)
+from mlfs.utils._optimize import gradient_descent
 from mlfs.utils.estimator_checks import check_estimator
 
 # --- Contract ---------------------------------------------------------------
@@ -37,6 +44,54 @@ def test_logistic_regression_satisfies_estimator_contract(
     estimator: LogisticRegression,
 ) -> None:
     check_estimator(estimator)
+
+
+# check_estimator only generates two classes, so the parts of the contract that
+# depend on the number of classes are repeated here on three-class data.
+
+
+def _three_class_data() -> tuple[np.ndarray, np.ndarray]:
+    """Return a seeded, overlapping three-class dataset with string labels."""
+    rng = np.random.default_rng(4)
+    X = rng.normal(size=(150, 3))
+    scores = X @ np.array([[1.5, -1.0, 0.0], [-1.0, 0.5, 1.0], [0.0, 1.0, -1.5]])
+    # Adding Gumbel noise and taking the argmax samples from the softmax.
+    y = np.array(["ant", "bee", "cat"])[
+        np.argmax(scores + rng.gumbel(size=scores.shape), axis=1)
+    ]
+    return X, y
+
+
+@pytest.mark.parametrize("fit_intercept", [True, False], ids=["intercept", "no-int"])
+def test_multiclass_fit_returns_self_without_modifying_inputs_or_params(
+    fit_intercept: bool,
+) -> None:
+    X, y = _three_class_data()
+    X_before, y_before = X.copy(), y.copy()
+    model = LogisticRegression(fit_intercept=fit_intercept, max_iter=10_000)
+    params_before = model.get_params()
+
+    returned = model.fit(X, y)
+
+    assert returned is model
+    assert model.get_params() == params_before
+    np.testing.assert_array_equal(X, X_before)
+    np.testing.assert_array_equal(y, y_before)
+
+
+def test_multiclass_fit_on_lists_gives_the_same_model_as_on_arrays() -> None:
+    X, y = _three_class_data()
+
+    from_arrays = LogisticRegression(max_iter=10_000).fit(X, y)
+    from_lists = LogisticRegression(max_iter=10_000).fit(X.tolist(), y.tolist())
+
+    np.testing.assert_array_equal(from_lists.coef_, from_arrays.coef_)
+    np.testing.assert_array_equal(from_lists.intercept_, from_arrays.intercept_)
+
+
+def test_multiclass_fit_with_nan_in_x_raises_value_error() -> None:
+    with pytest.raises(ValueError, match="NaN"):
+        LogisticRegression().fit([[1.0], [np.nan], [3.0]], [0, 1, 2])
 
 
 # --- Sigmoid ----------------------------------------------------------------
@@ -81,6 +136,64 @@ def test_sigmoid_at_extreme_inputs_saturates_without_warnings() -> None:
     np.testing.assert_allclose(sigma, [0.0, 1.0], atol=1e-300)
 
 
+# --- Softmax ----------------------------------------------------------------
+
+
+def test_softmax_with_equal_scores_gives_uniform_probabilities() -> None:
+    Z = np.zeros((1, 3))
+
+    P = _softmax(Z)
+
+    # Every exponential is 1, so each class gets 1 / 3.
+    np.testing.assert_allclose(P, [[1 / 3, 1 / 3, 1 / 3]])
+
+
+def test_softmax_normalizes_each_row_separately() -> None:
+    Z = np.log([[1.0, 2.0, 3.0], [5.0, 4.0, 1.0]])
+
+    P = _softmax(Z)
+
+    # e^{ln a} = a, so each row is a / sum(a): the sums are 6 and 10.
+    np.testing.assert_allclose(P, [[1 / 6, 2 / 6, 3 / 6], [0.5, 0.4, 0.1]])
+
+
+def test_softmax_with_two_classes_is_the_sigmoid_of_the_score_difference() -> None:
+    Z = np.array([[0.0, np.log(3.0)]])
+
+    P = _softmax(Z)
+
+    # sigmoid(ln 3) = 3 / 4 for the second class, 1 / 4 for the first.
+    np.testing.assert_allclose(P, [[0.25, 0.75]])
+
+
+@pytest.mark.parametrize("shift", [-1000.0, -3.0, 5.0, 1000.0])
+def test_softmax_is_unchanged_by_adding_a_constant_to_a_row(shift: float) -> None:
+    Z = np.log([[1.0, 2.0, 3.0]]) + shift
+
+    P = _softmax(Z)
+
+    # The factor e^shift cancels between numerator and denominator. Rounding
+    # z + 1000 loses about 1e-13 of relative precision, within the default rtol.
+    np.testing.assert_allclose(P, [[1 / 6, 2 / 6, 3 / 6]])
+
+
+def test_softmax_at_extreme_scores_saturates_without_warnings() -> None:
+    Z = np.array([[1000.0, 0.0, -1000.0]])
+
+    # pytest turns any overflow or invalid-value RuntimeWarning into an error.
+    P = _softmax(Z)
+
+    np.testing.assert_allclose(P, [[1.0, 0.0, 0.0]], atol=1e-300)
+
+
+def test_softmax_does_not_modify_its_input() -> None:
+    Z = np.array([[1.0, 2.0, 3.0]])
+
+    _softmax(Z)
+
+    np.testing.assert_array_equal(Z, [[1.0, 2.0, 3.0]])
+
+
 # --- Gradient ---------------------------------------------------------------
 
 
@@ -121,53 +234,134 @@ def test_gradient_without_intercept_returns_only_weight_gradient() -> None:
     np.testing.assert_allclose(grad, [-0.5])
 
 
+# --- Softmax gradient -------------------------------------------------------
+
+# Two samples, two features, three classes. At zero parameters every p = 1/3,
+# so P - Y = [[-2/3, 1/3, 1/3], [1/3, 1/3, -2/3]] and (P - Y)^T X has the rows
+# [-2, 2], [1, 2] and [1, -4], which are then divided by n = 2.
+_X_TWO = np.array([[3.0, 0.0], [0.0, 6.0]])
+_Y_TWO = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+
+
+def test_softmax_gradient_lays_out_weights_then_intercept_for_each_class() -> None:
+    gradient = _softmax_gradient(
+        np.zeros(9), _X_TWO, _Y_TWO, alpha=0.0, fit_intercept=True
+    )
+
+    # The columns of P - Y sum to -1/3, 2/3 and -1/3; divided by n = 2 these
+    # are the intercept entries, the last one of each class.
+    expected = [-1.0, 1.0, -1 / 6, 0.5, 1.0, 1 / 3, 0.5, -2.0, -1 / 6]
+    np.testing.assert_allclose(gradient, expected)
+
+
+def test_softmax_gradient_without_intercept_returns_only_weight_gradient() -> None:
+    gradient = _softmax_gradient(
+        np.zeros(6), _X_TWO, _Y_TWO, alpha=0.0, fit_intercept=False
+    )
+
+    np.testing.assert_allclose(gradient, [-1.0, 1.0, 0.5, 1.0, 0.5, -2.0])
+
+
+@pytest.mark.parametrize(
+    ("params", "X"),
+    [
+        ([0.0, 0.0, np.log(2.0), 0.0, np.log(3.0), 0.0], [[1.0]]),
+        ([0.0, 0.0, 0.0, np.log(2.0), 0.0, np.log(3.0)], [[0.0]]),
+    ],
+    ids=["from-weights", "from-intercepts"],
+)
+def test_softmax_gradient_uses_the_probabilities_of_the_current_parameters(
+    params: list[float], X: list[list[float]]
+) -> None:
+    Y = np.array([[0.0, 1.0, 0.0]])
+
+    gradient = _softmax_gradient(
+        np.array(params), np.array(X), Y, alpha=0.0, fit_intercept=True
+    )
+
+    # Both cases give the scores ln [1, 2, 3], so P = [1/6, 2/6, 3/6] and
+    # P - Y = [1/6, -4/6, 3/6]. The weight entries are that times x.
+    x = X[0][0]
+    expected = [x / 6, 1 / 6, -4 * x / 6, -4 / 6, 3 * x / 6, 3 / 6]
+    np.testing.assert_allclose(gradient, expected, atol=1e-12)
+
+
+def test_softmax_gradient_penalizes_the_weights_but_not_the_intercepts() -> None:
+    params = np.array([1.0, 5.0, 2.0, 5.0, 3.0, 5.0])  # w = 1, 2, 3; b = 5
+    Y = np.array([[1.0, 0.0, 0.0]])
+
+    gradient = _softmax_gradient(
+        params, np.array([[0.0]]), Y, alpha=3.0, fit_intercept=True
+    )
+
+    # x = 0 and equal intercepts give P = 1/3. The data term of the weights is
+    # then 0, leaving alpha * w = [3, 6, 9]; the intercepts get P - Y only.
+    np.testing.assert_allclose(gradient, [3.0, -2 / 3, 6.0, 1 / 3, 9.0, 1 / 3])
+
+
+def test_softmax_gradient_with_two_classes_matches_binary_with_half_alpha() -> None:
+    X = np.random.default_rng(2).normal(size=(10, 2))
+    y = np.array([0.0, 1.0] * 5)
+    binary = np.array([0.7, -1.2, 0.4])  # w1, w2, b
+
+    gradient = _softmax_gradient(
+        np.concatenate([-binary / 2, binary / 2]),
+        X,
+        np.column_stack([1 - y, y]),
+        alpha=3.0,
+        fit_intercept=True,
+    )
+
+    # With rows -theta/2 and +theta/2 the score difference is the binary score,
+    # and 3 * (w / 2) equals the binary penalty 1.5 * w. So the second class
+    # gets the binary gradient (tested above) and the first class its negation.
+    expected = _gradient(binary, X, y, alpha=1.5, fit_intercept=True)
+    np.testing.assert_allclose(gradient, np.concatenate([-expected, expected]))
+
+
 # --- Label encoding ---------------------------------------------------------
 
 
 @pytest.mark.parametrize(
-    ("y", "expected_classes", "expected_encoded"),
+    ("y", "expected_classes", "expected_indices"),
     [
         (["no", "yes", "yes", "no"], ["no", "yes"], [0, 1, 1, 0]),
         (["b", "a", "b", "b"], ["a", "b"], [1, 0, 1, 1]),
         ([-1, 1, 1, -1], [-1, 1], [0, 1, 1, 0]),
         ([5, 2, 2, 5], [2, 5], [1, 0, 0, 1]),
         ([False, True, True, False], [False, True], [0, 1, 1, 0]),
+        (["c", "a", "b", "a"], ["a", "b", "c"], [2, 0, 1, 0]),
     ],
-    ids=["strings", "unsorted-strings", "minus-one-one", "unsorted-ints", "bools"],
+    ids=[
+        "strings",
+        "unsorted-strings",
+        "minus-one-one",
+        "unsorted-ints",
+        "bools",
+        "three-classes",
+    ],
 )
-def test_encode_labels_maps_second_sorted_label_to_one(
-    y: list[object], expected_classes: list[object], expected_encoded: list[int]
+def test_encode_labels_maps_each_label_to_its_sorted_position(
+    y: list[object], expected_classes: list[object], expected_indices: list[int]
 ) -> None:
-    classes, y_encoded = _encode_labels(np.asarray(y))
+    classes, indices = _encode_labels(np.asarray(y))
 
-    # classes are the sorted unique labels; the larger label is the positive
-    # class (1) and the smaller one is the negative class (0).
+    # classes are the sorted unique labels, and each sample gets the position
+    # of its label among them.
     np.testing.assert_array_equal(classes, expected_classes)
-    np.testing.assert_array_equal(y_encoded, expected_encoded)
-    assert y_encoded.dtype == np.float64
+    np.testing.assert_array_equal(indices, expected_indices)
 
 
-@pytest.mark.parametrize(
-    ("y", "message"),
-    [
-        ([1, 1, 1], r"got 1: \[1\]"),
-        ([0, 1, 2], r"got 3: \[0, 1, 2\]"),
-        (["a", "b", "c", "a"], "got 3"),
-    ],
-    ids=["one-class", "three-classes", "three-string-classes"],
-)
-def test_encode_labels_without_exactly_two_classes_raises_value_error(
-    y: list[object], message: str
-) -> None:
-    with pytest.raises(ValueError, match=message):
-        _encode_labels(np.asarray(y))
+def test_encode_labels_with_a_single_class_raises_value_error() -> None:
+    with pytest.raises(ValueError, match=r"at least 2 distinct labels.*got 1: \[1\]"):
+        _encode_labels(np.array([1, 1, 1]))
 
 
 def test_encode_labels_with_finite_float_labels_encodes_them() -> None:
-    classes, y_encoded = _encode_labels(np.array([0.5, 2.5, 2.5]))
+    classes, indices = _encode_labels(np.array([0.5, 2.5, 2.5]))
 
     np.testing.assert_array_equal(classes, [0.5, 2.5])
-    np.testing.assert_array_equal(y_encoded, [0.0, 1.0, 1.0])
+    np.testing.assert_array_equal(indices, [0, 1, 1])
 
 
 @pytest.mark.parametrize("bad", [np.nan, np.inf], ids=["nan", "inf"])
@@ -191,8 +385,8 @@ def test_fit_with_identical_samples_and_balanced_labels_keeps_zero_parameters() 
 
     # At w = b = 0 every p = 0.5, so p - y = [0.5, -0.5] and both gradients
     # are 0: the start is already optimal and no step is taken.
-    np.testing.assert_allclose(model.coef_, [0.0], atol=1e-12)
-    assert model.intercept_ == pytest.approx(0.0, abs=1e-12)
+    np.testing.assert_allclose(model.coef_, [[0.0]], atol=1e-12)
+    np.testing.assert_allclose(model.intercept_, [0.0], atol=1e-12)
     assert model.n_iter_ == 0
 
 
@@ -206,8 +400,8 @@ def test_fit_one_step_moves_parameters_along_negative_gradient() -> None:
 
     # Gradient at 0 is [-0.5, 0] (see the gradient tests), so one step of
     # size 0.1 gives [0 - 0.1*(-0.5), 0 - 0.1*0] = [0.05, 0].
-    np.testing.assert_allclose(model.coef_, [0.05])
-    assert model.intercept_ == pytest.approx(0.0, abs=1e-12)
+    np.testing.assert_allclose(model.coef_, [[0.05]])
+    np.testing.assert_allclose(model.intercept_, [0.0], atol=1e-12)
     assert model.n_iter_ == 1
 
 
@@ -217,20 +411,80 @@ def test_fit_with_string_labels_stores_sorted_classes() -> None:
     np.testing.assert_array_equal(model.classes_, ["no", "yes"])
 
 
-def test_fit_without_intercept_sets_intercept_zero_and_one_weight_per_feature() -> None:
+@pytest.mark.parametrize("fit_intercept", [True, False], ids=["intercept", "no-int"])
+def test_fit_on_binary_data_stores_one_row_of_parameters(fit_intercept: bool) -> None:
+    X = [[1.0, 2.0], [-1.0, 0.5], [2.0, -1.0]]
+    y = [1, 0, 1]
+
+    model = LogisticRegression(fit_intercept=fit_intercept).fit(X, y)
+
+    assert model.coef_.shape == (1, 2)
+    assert model.intercept_.shape == (1,)
+
+
+def test_fit_without_intercept_sets_intercept_to_zero() -> None:
     X = [[1.0, 2.0], [-1.0, 0.5], [2.0, -1.0]]
     y = [1, 0, 1]
 
     model = LogisticRegression(fit_intercept=False).fit(X, y)
 
-    assert model.coef_.shape == (2,)
-    assert model.intercept_ == 0.0
+    np.testing.assert_array_equal(model.intercept_, [0.0])
 
 
 def test_fit_sets_number_of_features() -> None:
     model = LogisticRegression().fit([[1.0, 0.0], [-1.0, 0.5], [0.5, -1.0]], [1, 0, 1])
 
     assert model.n_features_in_ == 2
+
+
+def test_fit_with_identical_samples_of_three_classes_predicts_one_third_each() -> None:
+    X = [[1.0], [1.0], [1.0]]
+    y = [0, 1, 2]
+
+    model = LogisticRegression(alpha=0.0).fit(X, y)
+
+    # At zero parameters every p = 1/3 and each column of P - Y sums to
+    # 1/3 + 1/3 - 2/3 = 0: the start is already optimal.
+    assert model.n_iter_ == 0
+    np.testing.assert_allclose(model.predict_proba([[1.0]]), [[1 / 3, 1 / 3, 1 / 3]])
+
+
+def test_fit_one_step_with_three_classes_moves_along_negative_gradient() -> None:
+    X = [[1.0], [0.0], [-1.0]]
+    y = ["a", "b", "c"]
+    model = LogisticRegression(alpha=0.0, learning_rate=0.3, max_iter=1)
+
+    with pytest.warns(ConvergenceWarning, match="did not converge"):
+        model.fit(X, y)
+
+    # At zero, P - Y has -2/3 on the diagonal and 1/3 elsewhere. The weight
+    # gradients (P - Y)^T x / 3 are [-1/3, 0, 1/3] and the intercept gradients
+    # are 0, so one step of size 0.3 gives w = [0.1, 0, -0.1].
+    np.testing.assert_allclose(model.coef_, [[0.1], [0.0], [-0.1]], atol=1e-12)
+    np.testing.assert_allclose(model.intercept_, [0.0, 0.0, 0.0], atol=1e-12)
+
+
+@pytest.mark.parametrize("fit_intercept", [True, False], ids=["intercept", "no-int"])
+def test_fit_on_three_classes_stores_one_row_of_parameters_per_class(
+    fit_intercept: bool,
+) -> None:
+    X = [[1.0, 2.0], [-1.0, 0.5], [2.0, -1.0], [0.0, 1.0]]
+    y = [0, 1, 2, 0]
+
+    model = LogisticRegression(fit_intercept=fit_intercept, max_iter=10_000).fit(X, y)
+
+    assert model.coef_.shape == (3, 2)
+    assert model.intercept_.shape == (3,)
+    np.testing.assert_array_equal(model.classes_, [0, 1, 2])
+
+
+def test_fit_without_intercept_on_three_classes_sets_intercepts_to_zero() -> None:
+    X = [[1.0, 2.0], [-1.0, 0.5], [2.0, -1.0]]
+    y = [0, 1, 2]
+
+    model = LogisticRegression(fit_intercept=False).fit(X, y)
+
+    np.testing.assert_array_equal(model.intercept_, [0.0, 0.0, 0.0])
 
 
 # --- Prediction -------------------------------------------------------------
@@ -241,8 +495,8 @@ def _model_with_parameters(
 ) -> LogisticRegression:
     """Build a fitted model by hand, so prediction is tested without ``fit``."""
     model = LogisticRegression()
-    model.coef_ = np.array([coef])
-    model.intercept_ = intercept
+    model.coef_ = np.array([[coef]])
+    model.intercept_ = np.array([intercept])
     model.classes_ = np.array(classes)
     model.n_features_in_ = 1
     return model
@@ -302,6 +556,58 @@ def test_prediction_with_wrong_number_of_features_raises_value_error(
         getattr(model, method)([[1.0, 2.0]])
 
 
+def _three_class_model(coef: list[float], intercept: list[float]) -> LogisticRegression:
+    """Build a fitted one-feature model with the classes "a", "b" and "c"."""
+    model = LogisticRegression()
+    model.coef_ = np.array(coef).reshape(3, 1)
+    model.intercept_ = np.array(intercept)
+    model.classes_ = np.array(["a", "b", "c"])
+    model.n_features_in_ = 1
+    return model
+
+
+def test_decision_function_with_three_classes_returns_one_score_per_class() -> None:
+    model = _three_class_model([1.0, 2.0, 3.0], [10.0, 20.0, 30.0])
+
+    z = model.decision_function([[2.0]])
+
+    np.testing.assert_allclose(z, [[12.0, 24.0, 36.0]])
+
+
+def test_predict_proba_with_three_classes_is_the_softmax_of_the_scores() -> None:
+    model = _three_class_model([0.0, np.log(2.0), np.log(3.0)], [0.0, 0.0, 0.0])
+
+    proba = model.predict_proba([[1.0], [-1.0]])
+
+    # x = 1 gives exponentials 1, 2, 3 (sum 6); x = -1 gives 1, 1/2, 1/3
+    # (sum 11/6).
+    np.testing.assert_allclose(proba, [[1 / 6, 2 / 6, 3 / 6], [6 / 11, 3 / 11, 2 / 11]])
+
+
+def test_predict_with_three_classes_returns_the_label_with_highest_score() -> None:
+    model = _three_class_model([-1.0, 0.0, 1.0], [0.0, 0.5, 0.0])
+
+    y_pred = model.predict([[-2.0], [0.0], [2.0]])
+
+    # Scores are [2, 0.5, -2], [0, 0.5, 0] and [-2, 0.5, 2].
+    np.testing.assert_array_equal(y_pred, ["a", "b", "c"])
+
+
+@pytest.mark.parametrize(
+    ("intercept", "expected"),
+    [([1.0, 1.0, 1.0], "a"), ([0.0, 1.0, 1.0], "b")],
+    ids=["all-tied", "last-two-tied"],
+)
+def test_predict_with_tied_scores_returns_the_first_tied_class(
+    intercept: list[float], expected: str
+) -> None:
+    model = _three_class_model([0.0, 0.0, 0.0], intercept)
+
+    y_pred = model.predict([[1.0]])
+
+    np.testing.assert_array_equal(y_pred, [expected])
+
+
 # --- Reference: scikit-learn ------------------------------------------------
 
 
@@ -339,14 +645,95 @@ def test_fit_matches_sklearn_on_noisy_data(
 
     # Both solvers are iterative and stop on a gradient tolerance, so the
     # parameters agree only to the solvers' accuracy (observed: below 1e-7).
-    np.testing.assert_allclose(ours.coef_, reference.coef_[0], rtol=1e-6, atol=1e-6)
+    # strict=True also checks that the shapes are the same.
     np.testing.assert_allclose(
-        ours.intercept_, reference.intercept_[0], rtol=1e-6, atol=1e-6
+        ours.coef_, reference.coef_, rtol=1e-6, atol=1e-6, strict=True
+    )
+    np.testing.assert_allclose(
+        ours.intercept_, reference.intercept_, rtol=1e-6, atol=1e-6
     )
     np.testing.assert_allclose(
         ours.predict_proba(X), reference.predict_proba(X), rtol=1e-6, atol=1e-6
     )
     np.testing.assert_array_equal(ours.predict(X), reference.predict(X))
+
+
+@pytest.mark.parametrize(
+    ("alpha", "C"),
+    [(1.0, 1.0), (5.0, 0.2), (0.0, np.inf)],
+    ids=["alpha-1", "alpha-5", "no-penalty"],
+)
+@pytest.mark.parametrize("fit_intercept", [True, False], ids=["intercept", "no-int"])
+def test_multiclass_fit_matches_sklearn(
+    alpha: float, C: float, fit_intercept: bool
+) -> None:
+    X, y = _three_class_data()
+    ours = LogisticRegression(
+        alpha=alpha,
+        fit_intercept=fit_intercept,
+        learning_rate=0.5,
+        max_iter=200_000,
+        tol=1e-12,
+    ).fit(X, y)
+
+    reference = SklearnLogisticRegression(
+        C=C, fit_intercept=fit_intercept, solver="newton-cg", tol=1e-12, max_iter=10_000
+    ).fit(X, y)
+
+    # Two iterative solvers, so a loose rtol (observed difference: below 1e-10).
+    # newton-cg is used because sklearn's default lbfgs stops about 1e-6 short
+    # here. Without a penalty the weights are only defined up to a common shift;
+    # both solvers start at zero and so pick the rows that sum to zero.
+    np.testing.assert_allclose(
+        ours.coef_, reference.coef_, rtol=1e-8, atol=1e-8, strict=True
+    )
+    np.testing.assert_allclose(
+        ours.intercept_, reference.intercept_, rtol=1e-8, atol=1e-8
+    )
+    np.testing.assert_allclose(
+        ours.predict_proba(X), reference.predict_proba(X), rtol=1e-8, atol=1e-8
+    )
+    np.testing.assert_allclose(
+        ours.decision_function(X),
+        reference.decision_function(X),
+        rtol=1e-8,
+        atol=1e-8,
+    )
+    np.testing.assert_array_equal(ours.predict(X), reference.predict(X))
+
+
+def test_two_class_softmax_with_double_alpha_matches_the_sigmoid_model() -> None:
+    X, y = _noisy_binary_data()
+    binary = LogisticRegression(alpha=1.0, max_iter=200_000, tol=1e-12).fit(X, y)
+
+    params, _ = gradient_descent(
+        lambda theta: _softmax_gradient(
+            theta, X, np.eye(2)[y], alpha=2.0, fit_intercept=True
+        ),
+        np.zeros(8),
+        learning_rate=0.1,
+        max_iter=200_000,
+        tol=1e-12,
+    )
+
+    # Only the difference of the two rows matters for the probabilities. The
+    # penalty splits it evenly between them, which halves its cost: hence
+    # alpha = 2 here. Both runs stop on a 1e-12 gradient norm.
+    rows = params.reshape(2, 4)
+    np.testing.assert_allclose(rows[1, :3] - rows[0, :3], binary.coef_[0], atol=1e-8)
+    np.testing.assert_allclose(rows[1, 3] - rows[0, 3], binary.intercept_[0], atol=1e-8)
+
+
+@pytest.mark.parametrize("alpha", [0.0, 1.0], ids=["no-penalty", "penalty"])
+def test_multiclass_parameters_sum_to_zero_across_classes(alpha: float) -> None:
+    X, y = _three_class_data()
+
+    model = LogisticRegression(alpha=alpha, max_iter=10_000).fit(X, y)
+
+    # The gradients sum to zero over the classes (P and Y both sum to 1 in each
+    # row), so descent from zero never leaves that subspace.
+    np.testing.assert_allclose(model.coef_.sum(axis=0), 0.0, atol=1e-12)
+    np.testing.assert_allclose(model.intercept_.sum(), 0.0, atol=1e-12)
 
 
 # --- Properties -------------------------------------------------------------
@@ -391,14 +778,14 @@ def test_fit_with_swapped_labels_negates_the_parameters(
 ) -> None:
     model = LogisticRegression(alpha=alpha, **_FIT_KWARGS)  # type: ignore[arg-type]
 
-    original = model.fit(_X_FIXED, y).coef_.copy(), model.intercept_
-    swapped = model.fit(_X_FIXED, 1 - y).coef_.copy(), model.intercept_
+    original = model.fit(_X_FIXED, y).coef_.copy(), model.intercept_.copy()
+    swapped = model.fit(_X_FIXED, 1 - y).coef_.copy(), model.intercept_.copy()
 
     # sigmoid(-z) = 1 - sigmoid(z): swapping the classes mirrors the whole
     # optimization, so (w, b) -> (-w, -b). Gradient descent follows the exact
     # mirrored path, so only round-off separates the two results.
     np.testing.assert_allclose(swapped[0], -original[0], atol=1e-9)
-    assert swapped[1] == pytest.approx(-original[1], abs=1e-9)
+    np.testing.assert_allclose(swapped[1], -original[1], atol=1e-9)
 
 
 @_FEW_EXAMPLES
@@ -428,6 +815,72 @@ def test_fit_with_larger_alpha_never_increases_coef_norm(
     # the stopping tolerance: the gradient norm is below 1e-10 and the
     # curvature is at least alpha / n >= 1/30, so the error is about 3e-9.
     assert np.linalg.norm(larger.coef_) <= np.linalg.norm(smaller.coef_) + 1e-7
+
+
+# The same design matrix with three classes, all of them always present.
+_labels_three = hnp.arrays(np.int64, 27, elements=st.integers(0, 2)).map(
+    lambda rest: np.concatenate([[0, 1, 2], rest])
+)
+
+
+@_FEW_EXAMPLES
+@given(y=_labels_three, alpha=_alphas)
+def test_multiclass_predict_proba_is_valid_and_consistent_with_predict(
+    y: FloatArray, alpha: float
+) -> None:
+    model = LogisticRegression(alpha=alpha, **_FIT_KWARGS).fit(_X_FIXED, y)  # type: ignore[arg-type]
+
+    proba = model.predict_proba(_X_FIXED)
+
+    assert np.all((proba >= 0.0) & (proba <= 1.0))
+    np.testing.assert_allclose(proba.sum(axis=1), 1.0, rtol=0, atol=1e-12)
+    np.testing.assert_array_equal(
+        model.predict(_X_FIXED), model.classes_[proba.argmax(axis=1)]
+    )
+
+
+@_FEW_EXAMPLES
+@given(y=_labels_three, alpha=_alphas, new_label=st.permutations(range(3)))
+def test_multiclass_fit_with_permuted_labels_permutes_the_probability_columns(
+    y: FloatArray, alpha: float, new_label: list[int]
+) -> None:
+    model = LogisticRegression(alpha=alpha, **_FIT_KWARGS)  # type: ignore[arg-type]
+
+    original = model.fit(_X_FIXED, y).predict_proba(_X_FIXED)
+    permuted = model.fit(_X_FIXED, np.array(new_label)[y.astype(int)]).predict_proba(
+        _X_FIXED
+    )
+
+    # Class k is now called new_label[k], so its column moves there. No class is
+    # special in the softmax loss, so only round-off separates the results.
+    np.testing.assert_allclose(permuted[:, new_label], original, atol=1e-9)
+
+
+_shifts = st.floats(min_value=-100.0, max_value=100.0)
+
+
+@given(
+    weight_shift=hnp.arrays(np.float64, 3, elements=_shifts),
+    intercept_shift=_shifts,
+)
+def test_multiclass_adding_the_same_parameters_to_every_class_changes_nothing(
+    weight_shift: FloatArray, intercept_shift: float
+) -> None:
+    rng = np.random.default_rng(5)
+    model = LogisticRegression()
+    model.coef_ = rng.normal(size=(3, 3))
+    model.intercept_ = rng.normal(size=3)
+    model.classes_ = np.array([0, 1, 2])
+    model.n_features_in_ = 3
+    original = model.predict_proba(_X_FIXED)
+
+    # Every logit of a sample x moves by the same x @ weight_shift + constant.
+    model.coef_ = model.coef_ + weight_shift
+    model.intercept_ = model.intercept_ + intercept_shift
+    shifted = model.predict_proba(_X_FIXED)
+
+    # Logits reach about 1000, where rounding costs about 1e-13.
+    np.testing.assert_allclose(shifted, original, rtol=0, atol=1e-11)
 
 
 # --- Errors and edge cases --------------------------------------------------
@@ -478,11 +931,6 @@ def test_init_stores_hyperparameters_unchanged() -> None:
     }
 
 
-def test_fit_with_three_classes_raises_value_error() -> None:
-    with pytest.raises(ValueError, match="exactly 2 distinct labels"):
-        LogisticRegression().fit([[1.0], [2.0], [3.0]], [0, 1, 2])
-
-
 def test_fit_with_a_single_sample_raises_value_error() -> None:
     with pytest.raises(ValueError, match="got 1"):
         LogisticRegression().fit([[1.0]], [0])
@@ -491,8 +939,8 @@ def test_fit_with_a_single_sample_raises_value_error() -> None:
 def test_fit_with_a_single_feature_works() -> None:
     model = LogisticRegression().fit([[-2.0], [-1.0], [1.0], [2.0]], [0, 0, 1, 1])
 
-    assert model.coef_.shape == (1,)
-    assert model.coef_[0] > 0  # larger x makes the positive class more likely
+    assert model.coef_.shape == (1, 1)
+    assert model.coef_[0, 0] > 0  # larger x makes the positive class more likely
 
 
 def test_fit_on_separable_data_without_penalty_warns_and_grows_the_weight() -> None:
@@ -504,7 +952,7 @@ def test_fit_on_separable_data_without_penalty_warns_and_grows_the_weight() -> N
     # No finite weight minimizes the loss: it keeps increasing, so the run
     # ends at max_iter. Each step adds lr * (1 - sigmoid(w)) / 2 > 0.
     assert model.n_iter_ == 100
-    assert model.coef_[0] > 1.0
+    assert model.coef_[0, 0] > 1.0
 
 
 def test_fit_on_separable_data_with_penalty_converges() -> None:
@@ -512,7 +960,7 @@ def test_fit_on_separable_data_with_penalty_converges() -> None:
 
     # The penalty gives the loss a finite minimizer, so no warning is raised
     # (pytest would turn one into an error) and the weight stays moderate.
-    assert 0.0 < model.coef_[0] < 5.0
+    assert 0.0 < model.coef_[0, 0] < 5.0
     assert model.n_iter_ < 1000
 
 
@@ -539,5 +987,52 @@ def test_refit_replaces_everything_learned_from_the_previous_data() -> None:
     model.fit([[-2.0], [-1.0], [1.0], [2.0]], ["no", "no", "yes", "yes"])
 
     assert model.n_features_in_ == 1
-    assert model.coef_.shape == (1,)
+    assert model.coef_.shape == (1, 1)
     np.testing.assert_array_equal(model.classes_, ["no", "yes"])
+
+
+@pytest.mark.parametrize(
+    ("first_y", "second_y", "n_rows"),
+    [([0, 1, 2, 0], [0, 1, 1, 0], 1), ([0, 1, 1, 0], [0, 1, 2, 0], 3)],
+    ids=["multiclass-then-binary", "binary-then-multiclass"],
+)
+def test_refit_with_a_different_number_of_classes_updates_every_shape(
+    first_y: list[int], second_y: list[int], n_rows: int
+) -> None:
+    X = [[1.0, 0.0], [-1.0, 0.5], [0.5, -1.0], [0.0, 1.0]]
+    model = LogisticRegression(max_iter=10_000).fit(X, first_y)
+
+    model.fit(X, second_y)
+
+    assert model.coef_.shape == (n_rows, 2)
+    assert model.intercept_.shape == (n_rows,)
+    assert model.predict_proba(X).shape == (4, len(set(second_y)))
+
+
+def test_multiclass_fit_with_string_labels_predicts_the_original_labels() -> None:
+    # Three tight groups on a triangle, far enough apart to be separated.
+    X = [[0.0, 3.0], [0.1, 3.1], [-3.0, -2.0], [-3.1, -2.1], [3.0, -2.0], [3.1, -2.1]]
+    y = ["top", "top", "left", "left", "right", "right"]
+
+    model = LogisticRegression(max_iter=10_000).fit(X, y)
+
+    np.testing.assert_array_equal(model.classes_, ["left", "right", "top"])
+    np.testing.assert_array_equal(model.predict(X), y)
+    assert model.score(X, y) == 1.0
+
+
+def test_multiclass_fit_with_a_single_feature_works() -> None:
+    model = LogisticRegression(max_iter=10_000)
+
+    model.fit([[-3.0], [0.0], [3.0]], [0, 1, 2])
+
+    assert model.coef_.shape == (3, 1)
+    np.testing.assert_array_equal(model.predict([[-3.0], [0.0], [3.0]]), [0, 1, 2])
+
+
+def test_multiclass_fit_with_too_large_learning_rate_raises_value_error() -> None:
+    # The penalty step multiplies w by 1 - lr * alpha / n, which blows up.
+    model = LogisticRegression(alpha=1.0, learning_rate=1e10)
+
+    with pytest.raises(ValueError, match="diverged"):
+        model.fit([[-1.0], [0.0], [1.0]], [0, 1, 2])

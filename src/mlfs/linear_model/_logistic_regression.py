@@ -1,5 +1,6 @@
-"""Binary logistic regression (L2-regularized, fitted by gradient descent)."""
+"""Logistic regression (L2-regularized, fitted by gradient descent)."""
 
+from collections.abc import Callable
 from typing import Any, Self
 
 import numpy as np
@@ -20,6 +21,33 @@ def _sigmoid(z: FloatArray) -> FloatArray:
     """
     e = np.exp(-np.abs(z))
     return np.where(z < 0, e / (1 + e), 1 / (1 + e))
+
+
+def _softmax(Z: FloatArray) -> FloatArray:
+    r"""Turn each row of scores into class probabilities.
+
+    .. math::
+
+        p_{ik} = \frac{e^{z_{ik}}}{\sum_{j} e^{z_{ij}}}
+
+    Adding a constant to a whole row leaves the result unchanged, so the row
+    maximum is subtracted first: the largest exponential is then
+    :math:`e^0 = 1`, which can neither overflow nor leave a zero denominator.
+
+    Parameters
+    ----------
+    Z : ndarray of shape (n_samples, n_classes)
+        Linear scores (logits). Not modified.
+
+    Returns
+    -------
+    P : ndarray of shape (n_samples, n_classes)
+        Probabilities; each row sums to 1.
+    """
+    # keepdims gives shape (n_samples, 1), which broadcasts across the columns.
+    exp = np.exp(Z - Z.max(axis=1, keepdims=True))
+    P: FloatArray = exp / exp.sum(axis=1, keepdims=True)
+    return P
 
 
 def _gradient(
@@ -72,8 +100,66 @@ def _gradient(
     return grad_w
 
 
-def _encode_labels(y: NDArray[Any]) -> tuple[NDArray[Any], FloatArray]:
-    """Map two arbitrary class labels to 0.0 and 1.0.
+def _softmax_gradient(
+    params: FloatArray,
+    X: FloatArray,
+    Y: FloatArray,
+    *,
+    alpha: float,
+    fit_intercept: bool,
+) -> FloatArray:
+    r"""Gradient of the penalized average cross-entropy of softmax regression.
+
+    The parameters form a matrix with one row per class,
+    :math:`\Theta = [W \; b]`, flattened row by row because
+    :func:`~mlfs.utils._optimize.gradient_descent` works on vectors. With
+    probabilities :math:`P` and one-hot targets :math:`Y`:
+
+    .. math::
+
+        \nabla_W L = \frac{1}{n} \left[ (P - Y)^\top X + \alpha W \right],
+        \qquad
+        \nabla_{b_k} L = \frac{1}{n} \sum_{i=1}^{n} (p_{ik} - y_{ik}).
+
+    Parameters
+    ----------
+    params : ndarray of shape (n_classes * (n_features + 1),) or \
+            (n_classes * n_features,)
+        For each class in turn, its weights followed by its intercept when
+        ``fit_intercept`` is True.
+    X : ndarray of shape (n_samples, n_features)
+        Training data.
+    Y : ndarray of shape (n_samples, n_classes)
+        One-hot encoded labels.
+    alpha : float
+        L2 penalty weight (applied to the weights only).
+    fit_intercept : bool
+        Whether each class's block of ``params`` ends with an intercept.
+
+    Returns
+    -------
+    gradient : ndarray with the same shape as ``params``
+        Laid out like ``params``.
+    """
+    n, n_features = X.shape
+    theta = params.reshape(Y.shape[1], -1)
+    W = theta[:, :n_features]
+    # No penalty on the intercepts, so they only enter through the residuals.
+    b = theta[:, n_features] if fit_intercept else 0.0
+
+    residuals = _softmax(X @ W.T + b) - Y
+
+    grad_W: FloatArray = (residuals.T @ X + alpha * W) / n
+    if fit_intercept:
+        grad_b = residuals.sum(axis=0) / n
+        gradient: FloatArray = np.column_stack([grad_W, grad_b]).ravel()
+        return gradient
+
+    return grad_W.ravel()
+
+
+def _encode_labels(y: NDArray[Any]) -> tuple[NDArray[Any], NDArray[np.intp]]:
+    """Map arbitrary class labels to the integers ``0, ..., n_classes - 1``.
 
     Parameters
     ----------
@@ -82,46 +168,44 @@ def _encode_labels(y: NDArray[Any]) -> tuple[NDArray[Any], FloatArray]:
 
     Returns
     -------
-    classes : ndarray of shape (2,)
-        The sorted unique labels. ``classes[1]`` is the positive class.
-    y_encoded : ndarray of shape (n_samples,)
-        ``0.0`` where ``y == classes[0]`` and ``1.0`` where ``y == classes[1]``.
+    classes : ndarray of shape (n_classes,)
+        The sorted unique labels.
+    indices : ndarray of shape (n_samples,)
+        The position of each label in ``classes``, so that
+        ``classes[indices]`` equals ``y``.
 
     Raises
     ------
     ValueError
-        If ``y`` has NaN or infinite values, or does not have exactly two
-        distinct labels.
+        If ``y`` has NaN or infinite values, or has fewer than two distinct
+        labels.
     """
     # np.unique would silently treat NaN as one more class label.
     if y.dtype.kind == "f" and not np.all(np.isfinite(y)):
         raise ValueError("y contains NaN or infinite values.")
 
-    # return_inverse gives, for each sample, the index of its label in the
-    # sorted classes: exactly the 0/1 encoding when there are two classes.
-    classes, inverse = np.unique(y, return_inverse=True)
-    if len(classes) != 2:
+    classes, indices = np.unique(y, return_inverse=True)
+    if len(classes) < 2:
         raise ValueError(
-            f"LogisticRegression supports binary classification only: y must "
-            f"contain exactly 2 distinct labels, got {len(classes)}: "
-            f"{classes.tolist()}."
+            f"LogisticRegression needs at least 2 distinct labels in y, got "
+            f"{len(classes)}: {classes.tolist()}."
         )
-    return classes, inverse.astype(np.float64)
+    return classes, indices
 
 
 class LogisticRegression(BaseClassifier):
-    r"""Binary logistic regression with L2 regularization.
+    r"""Logistic regression with L2 regularization.
 
-    Models the probability of the positive class (the second of the sorted
-    class labels) as
+    **Two classes.** The probability of the positive class (the second of the
+    sorted class labels) is modelled as
 
     .. math::
 
         P(y = 1 \mid x) = \sigma(x^\top w + b),
-        \qquad \sigma(z) = \frac{1}{1 + e^{-z}} .
+        \qquad \sigma(z) = \frac{1}{1 + e^{-z}} ,
 
-    The parameters are found by minimizing the average log-loss (binary
-    cross-entropy) plus an L2 penalty on the weights:
+    and the parameters minimize the average log-loss (binary cross-entropy)
+    plus an L2 penalty on the weights:
 
     .. math::
 
@@ -131,21 +215,52 @@ class LogisticRegression(BaseClassifier):
         \right],
         \qquad p_i = \sigma(x_i^\top w + b).
 
-    The intercept :math:`b` is deliberately not penalized. The loss is convex:
-    with respect to :math:`w` its Hessian is
-    :math:`\frac{1}{n} X^\top \mathrm{diag}(p_i (1 - p_i)) X
-    + \frac{\alpha}{n} I`, which is positive semidefinite, and the penalty
-    term :math:`\frac{\alpha}{n} I` applies to the weights only, never to
-    :math:`b`. So gradient descent reaches the global minimum, but there is no
-    closed form because setting the gradient to zero is a nonlinear equation
-    in :math:`w`.
+    **Three or more classes** (softmax, or multinomial, regression). Each class
+    :math:`k` has its own weights :math:`w_k` and intercept :math:`b_k`, the
+    rows of :math:`W` and the entries of :math:`b`:
 
-    Unlike in linear regression, centering the data cannot remove the
-    intercept, so :math:`(w, b)` is optimized as a single parameter vector.
+    .. math::
+
+        p_{ik} = \frac{e^{z_{ik}}}{\sum_{j=1}^{K} e^{z_{ij}}},
+        \qquad z_{ik} = x_i^\top w_k + b_k .
+
+    With one-hot targets (:math:`y_{ik} = 1` if sample :math:`i` belongs to
+    class :math:`k`, else 0), the loss is the penalized average cross-entropy
+
+    .. math::
+
+        L(W, b) = \frac{1}{n} \left[
+        -\sum_{i=1}^{n} \sum_{k=1}^{K} y_{ik} \log p_{ik}
+        + \frac{\alpha}{2} \lVert W \rVert_F^2
+        \right].
+
+    **Relation between the two.** For :math:`K = 2`, softmax gives
+    :math:`p_{i2} = \sigma(z_{i2} - z_{i1})`, the sigmoid model with
+    :math:`w = w_2 - w_1`, so a single row of parameters is enough. The
+    penalties differ: the cheapest softmax weights with that difference are
+    :math:`w_2 = -w_1 = w / 2`, whose penalty is half of
+    :math:`\lVert w \rVert^2`. A two-class softmax with ``alpha`` therefore
+    equals the sigmoid model with ``alpha / 2``. This class uses the sigmoid
+    model for two classes, as scikit-learn does.
+
+    **Uniqueness.** Adding the same vector to every :math:`w_k` and the same
+    number to every :math:`b_k` leaves all probabilities unchanged. With
+    :math:`\alpha > 0` the penalty singles out the weights whose rows sum to
+    zero. The intercepts are not penalized, so they remain defined only up to
+    a common constant. Gradient descent starting from zero keeps both
+    :math:`\sum_k w_k = 0` and :math:`\sum_k b_k = 0`, because the gradients
+    sum to zero over the classes.
+
+    Both losses are convex, so gradient descent approaches the global minimum,
+    but there is no closed form because setting the gradient to zero gives
+    nonlinear equations. Unlike in linear regression, centering the data cannot
+    remove the intercept, so weights and intercepts are optimized together.
 
     On linearly separable data the unpenalized loss has no minimizer (the
     weights grow without bound), so keep ``alpha > 0`` there. Gradient descent
     is also sensitive to the scale of the features: standardize them first.
+    Problems with several classes often need more than the default
+    ``max_iter``.
 
     Parameters
     ----------
@@ -167,13 +282,14 @@ class LogisticRegression(BaseClassifier):
 
     Attributes
     ----------
-    coef_ : ndarray of shape (n_features,)
-        Estimated weights.
-    intercept_ : float
-        Estimated intercept; 0.0 if ``fit_intercept=False``.
-    classes_ : ndarray of shape (2,)
-        The sorted class labels. ``classes_[1]`` is the positive class, the
-        one whose probability the model estimates.
+    coef_ : ndarray of shape (1, n_features) or (n_classes, n_features)
+        Estimated weights. Two classes need a single row, the weights of
+        ``classes_[1]``; three or more have one row per class.
+    intercept_ : ndarray of shape (1,) or (n_classes,)
+        Estimated intercepts, one per row of ``coef_``; zeros if
+        ``fit_intercept=False``.
+    classes_ : ndarray of shape (n_classes,)
+        The sorted class labels.
     n_features_in_ : int
         Number of features seen during ``fit``.
     n_iter_ : int
@@ -190,10 +306,26 @@ class LogisticRegression(BaseClassifier):
     array([0, 1])
     >>> model.predict_proba([[0.0]]).round(3)
     array([[0.5, 0.5]])
+
+    With three classes there is one row of parameters per class:
+
+    >>> X = [[-3.0], [0.0], [3.0]]
+    >>> model = LogisticRegression(max_iter=10_000)
+    >>> model = model.fit(X, ["low", "mid", "top"])
+    >>> model.coef_.shape
+    (3, 1)
+    >>> model.predict(X)
+    array(['low', 'mid', 'top'], dtype='<U3')
+
+    Identical samples carry no information to tell the classes apart:
+
+    >>> model = LogisticRegression().fit([[0.0], [0.0], [0.0]], [0, 1, 2])
+    >>> model.predict_proba([[5.0]]).round(3)
+    array([[0.333, 0.333, 0.333]])
     """
 
     coef_: FloatArray
-    intercept_: float
+    intercept_: FloatArray
     classes_: NDArray[Any]
     n_features_in_: int
     n_iter_: int
@@ -230,7 +362,7 @@ class LogisticRegression(BaseClassifier):
             converges slowly (or diverges) on features of very different
             magnitudes.
         y : array-like of shape (n_samples,)
-            Labels. Exactly two distinct values are required; they may be of
+            Labels. At least two distinct values are required; they may be of
             any sortable type, for example integers or strings.
 
         Returns
@@ -241,8 +373,8 @@ class LogisticRegression(BaseClassifier):
         Raises
         ------
         ValueError
-            If a hyperparameter or the data is invalid, if ``y`` does not
-            contain exactly two classes, or if gradient descent diverges.
+            If a hyperparameter or the data is invalid, if ``y`` contains
+            fewer than two classes, or if gradient descent diverges.
 
         Warns
         -----
@@ -251,40 +383,55 @@ class LogisticRegression(BaseClassifier):
         """
         self._check_params()
         X_checked, y_checked = check_X_y(X, y, y_numeric=False)
-        classes, y_encoded = _encode_labels(y_checked)
+        classes, indices = _encode_labels(y_checked)
 
         n_features = X_checked.shape[1]
-        # The intercept is the last parameter, so that (w, b) is optimized as
-        # one vector: centering cannot remove it as in linear regression.
-        n_params = n_features + 1 if self.fit_intercept else n_features
+        # Two classes need only one score, since only the difference between
+        # their scores matters: they keep the cheaper sigmoid model.
+        loss_gradient: Callable[..., FloatArray]
+        if len(classes) == 2:
+            n_rows = 1
+            targets = indices.astype(np.float64)
+            loss_gradient = _gradient
+        else:
+            n_rows = len(classes)
+            targets = np.eye(n_rows)[indices]
+            loss_gradient = _softmax_gradient
+        # Each row holds the weights and then the intercept, optimized together:
+        # centering cannot remove the intercept as in linear regression.
+        row_length = n_features + 1 if self.fit_intercept else n_features
 
         # Called directly from fit so the ConvergenceWarning points at the
         # user's fit(...) line.
         params, self.n_iter_ = gradient_descent(
-            gradient=lambda theta: _gradient(
-                params=theta,
-                X=X_checked,
-                y=y_encoded,
+            gradient=lambda theta: loss_gradient(
+                theta,
+                X_checked,
+                targets,
                 alpha=self.alpha,
                 fit_intercept=self.fit_intercept,
             ),
-            initial=np.zeros(n_params),
+            initial=np.zeros(n_rows * row_length),
             learning_rate=self.learning_rate,
             max_iter=self.max_iter,
             tol=self.tol,
         )
 
-        self.coef_ = params[:n_features]
-        self.intercept_ = float(params[n_features]) if self.fit_intercept else 0.0
+        theta = params.reshape(n_rows, row_length)
+        self.coef_ = theta[:, :n_features]
+        self.intercept_ = (
+            theta[:, n_features] if self.fit_intercept else np.zeros(n_rows)
+        )
         self.classes_ = classes
         self.n_features_in_ = n_features
         return self
 
     def decision_function(self, X: ArrayLike) -> FloatArray:
-        """Return the linear score :math:`z = Xw + b` of each sample.
+        r"""Return the linear scores :math:`z = XW^\top + b` of each sample.
 
-        Positive scores mean the positive class (``classes_[1]``) is more
-        likely than the negative one.
+        With two classes there is a single score, positive when ``classes_[1]``
+        is more likely than ``classes_[0]``. With more classes there is one
+        score per class, and a larger score means a more likely class.
 
         Parameters
         ----------
@@ -293,8 +440,8 @@ class LogisticRegression(BaseClassifier):
 
         Returns
         -------
-        z : ndarray of shape (n_samples,)
-            The scores, also known as log-odds.
+        z : ndarray of shape (n_samples,) or (n_samples, n_classes)
+            The scores: log-odds for two classes, logits otherwise.
 
         Raises
         ------
@@ -307,8 +454,8 @@ class LogisticRegression(BaseClassifier):
         check_is_fitted(self)
         X_checked = check_array(X)
         check_n_features(X_checked, self.n_features_in_)
-        scores: FloatArray = X_checked @ self.coef_ + self.intercept_
-        return scores
+        scores: FloatArray = X_checked @ self.coef_.T + self.intercept_
+        return scores[:, 0] if len(self.classes_) == 2 else scores
 
     def predict_proba(self, X: ArrayLike) -> FloatArray:
         """Estimate the probability of each class for ``X``.
@@ -320,9 +467,9 @@ class LogisticRegression(BaseClassifier):
 
         Returns
         -------
-        proba : ndarray of shape (n_samples, 2)
-            Column 0 is the probability of ``classes_[0]`` and column 1 that
-            of ``classes_[1]``. Each row sums to 1.
+        proba : ndarray of shape (n_samples, n_classes)
+            Column ``k`` is the probability of ``classes_[k]``. Each row sums
+            to 1.
 
         Raises
         ------
@@ -333,6 +480,8 @@ class LogisticRegression(BaseClassifier):
             the data seen during ``fit``.
         """
         z = self.decision_function(X)
+        if z.ndim == 2:
+            return _softmax(z)
         # sigmoid(-z) is 1 - sigmoid(z) computed without cancellation, which
         # keeps tiny probabilities accurate when |z| is large.
         proba: FloatArray = np.column_stack([_sigmoid(-z), _sigmoid(z)])
@@ -349,8 +498,9 @@ class LogisticRegression(BaseClassifier):
         Returns
         -------
         y_pred : ndarray of shape (n_samples,)
-            The predicted labels, taken from ``classes_``. A sample whose
-            probability is exactly 0.5 (score 0) gets ``classes_[0]``.
+            The predicted labels, taken from ``classes_``. When several
+            classes tie for the highest score, the first of them in
+            ``classes_`` wins.
 
         Raises
         ------
@@ -360,8 +510,9 @@ class LogisticRegression(BaseClassifier):
             If ``X`` is invalid or has a different number of features than
             the data seen during ``fit``.
         """
-        # Thresholding the score at 0 is the same as thresholding the
-        # probability at 0.5, without computing the sigmoid.
-        positive = self.decision_function(X) > 0
-        labels: NDArray[Any] = self.classes_[positive.astype(np.intp)]
+        # The most likely class is the one with the highest score, so the
+        # probabilities are not needed. With a single score, that means > 0.
+        z = self.decision_function(X)
+        best = z.argmax(axis=1) if z.ndim == 2 else (z > 0).astype(np.intp)
+        labels: NDArray[Any] = self.classes_[best]
         return labels
