@@ -99,6 +99,64 @@ def _gradient(
     return grad_w
 
 
+def _softmax_gradient(
+    params: FloatArray,
+    X: FloatArray,
+    Y: FloatArray,
+    *,
+    alpha: float,
+    fit_intercept: bool,
+) -> FloatArray:
+    r"""Gradient of the penalized average cross-entropy of softmax regression.
+
+    The parameters form a matrix with one row per class,
+    :math:`\Theta = [W \; b]`, flattened row by row because
+    :func:`~mlfs.utils._optimize.gradient_descent` works on vectors. With
+    probabilities :math:`P` and one-hot targets :math:`Y`:
+
+    .. math::
+
+        \nabla_W L = \frac{1}{n} \left[ (P - Y)^\top X + \alpha W \right],
+        \qquad
+        \nabla_{b_k} L = \frac{1}{n} \sum_{i=1}^{n} (p_{ik} - y_{ik}).
+
+    Parameters
+    ----------
+    params : ndarray of shape (n_classes * (n_features + 1),) or \
+            (n_classes * n_features,)
+        For each class in turn, its weights followed by its intercept when
+        ``fit_intercept`` is True.
+    X : ndarray of shape (n_samples, n_features)
+        Training data.
+    Y : ndarray of shape (n_samples, n_classes)
+        One-hot encoded labels.
+    alpha : float
+        L2 penalty weight (applied to the weights only).
+    fit_intercept : bool
+        Whether each class's block of ``params`` ends with an intercept.
+
+    Returns
+    -------
+    gradient : ndarray with the same shape as ``params``
+        Laid out like ``params``.
+    """
+    n, n_features = X.shape
+    theta = params.reshape(Y.shape[1], -1)
+    W = theta[:, :n_features]
+    # No penalty on the intercepts, so they only enter through the residuals.
+    b = theta[:, n_features] if fit_intercept else 0.0
+
+    residuals = _softmax(X @ W.T + b) - Y
+
+    grad_W: FloatArray = (residuals.T @ X + alpha * W) / n
+    if fit_intercept:
+        grad_b = residuals.sum(axis=0) / n
+        gradient: FloatArray = np.column_stack([grad_W, grad_b]).ravel()
+        return gradient
+
+    return grad_W.ravel()
+
+
 def _encode_labels(y: NDArray[Any]) -> tuple[NDArray[Any], FloatArray]:
     """Map two arbitrary class labels to 0.0 and 1.0.
 

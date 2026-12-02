@@ -17,6 +17,7 @@ from mlfs.linear_model._logistic_regression import (
     _gradient,
     _sigmoid,
     _softmax,
+    _softmax_gradient,
 )
 from mlfs.utils.estimator_checks import check_estimator
 
@@ -182,6 +183,91 @@ def test_gradient_without_intercept_returns_only_weight_gradient() -> None:
     # d/dw = (1*(-0.5) + (-1)*0.5) / 2 = -0.5. There is no intercept entry,
     # so the result has shape (1,), not (2,).
     np.testing.assert_allclose(grad, [-0.5])
+
+
+# --- Softmax gradient -------------------------------------------------------
+
+# Two samples, two features, three classes. At zero parameters every p = 1/3,
+# so P - Y = [[-2/3, 1/3, 1/3], [1/3, 1/3, -2/3]] and (P - Y)^T X has the rows
+# [-2, 2], [1, 2] and [1, -4], which are then divided by n = 2.
+_X_TWO = np.array([[3.0, 0.0], [0.0, 6.0]])
+_Y_TWO = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+
+
+def test_softmax_gradient_lays_out_weights_then_intercept_for_each_class() -> None:
+    gradient = _softmax_gradient(
+        np.zeros(9), _X_TWO, _Y_TWO, alpha=0.0, fit_intercept=True
+    )
+
+    # The columns of P - Y sum to -1/3, 2/3 and -1/3; divided by n = 2 these
+    # are the intercept entries, the last one of each class.
+    expected = [-1.0, 1.0, -1 / 6, 0.5, 1.0, 1 / 3, 0.5, -2.0, -1 / 6]
+    np.testing.assert_allclose(gradient, expected)
+
+
+def test_softmax_gradient_without_intercept_returns_only_weight_gradient() -> None:
+    gradient = _softmax_gradient(
+        np.zeros(6), _X_TWO, _Y_TWO, alpha=0.0, fit_intercept=False
+    )
+
+    np.testing.assert_allclose(gradient, [-1.0, 1.0, 0.5, 1.0, 0.5, -2.0])
+
+
+@pytest.mark.parametrize(
+    ("params", "X"),
+    [
+        ([0.0, 0.0, np.log(2.0), 0.0, np.log(3.0), 0.0], [[1.0]]),
+        ([0.0, 0.0, 0.0, np.log(2.0), 0.0, np.log(3.0)], [[0.0]]),
+    ],
+    ids=["from-weights", "from-intercepts"],
+)
+def test_softmax_gradient_uses_the_probabilities_of_the_current_parameters(
+    params: list[float], X: list[list[float]]
+) -> None:
+    Y = np.array([[0.0, 1.0, 0.0]])
+
+    gradient = _softmax_gradient(
+        np.array(params), np.array(X), Y, alpha=0.0, fit_intercept=True
+    )
+
+    # Both cases give the scores ln [1, 2, 3], so P = [1/6, 2/6, 3/6] and
+    # P - Y = [1/6, -4/6, 3/6]. The weight entries are that times x.
+    x = X[0][0]
+    expected = [x / 6, 1 / 6, -4 * x / 6, -4 / 6, 3 * x / 6, 3 / 6]
+    np.testing.assert_allclose(gradient, expected, atol=1e-12)
+
+
+def test_softmax_gradient_penalizes_the_weights_but_not_the_intercepts() -> None:
+    params = np.array([1.0, 5.0, 2.0, 5.0, 3.0, 5.0])  # w = 1, 2, 3; b = 5
+    Y = np.array([[1.0, 0.0, 0.0]])
+
+    gradient = _softmax_gradient(
+        params, np.array([[0.0]]), Y, alpha=3.0, fit_intercept=True
+    )
+
+    # x = 0 and equal intercepts give P = 1/3. The data term of the weights is
+    # then 0, leaving alpha * w = [3, 6, 9]; the intercepts get P - Y only.
+    np.testing.assert_allclose(gradient, [3.0, -2 / 3, 6.0, 1 / 3, 9.0, 1 / 3])
+
+
+def test_softmax_gradient_with_two_classes_matches_binary_with_half_alpha() -> None:
+    X = np.random.default_rng(2).normal(size=(10, 2))
+    y = np.array([0.0, 1.0] * 5)
+    binary = np.array([0.7, -1.2, 0.4])  # w1, w2, b
+
+    gradient = _softmax_gradient(
+        np.concatenate([-binary / 2, binary / 2]),
+        X,
+        np.column_stack([1 - y, y]),
+        alpha=3.0,
+        fit_intercept=True,
+    )
+
+    # With rows -theta/2 and +theta/2 the score difference is the binary score,
+    # and 3 * (w / 2) equals the binary penalty 1.5 * w. So the second class
+    # gets the binary gradient (tested above) and the first class its negation.
+    expected = _gradient(binary, X, y, alpha=1.5, fit_intercept=True)
+    np.testing.assert_allclose(gradient, np.concatenate([-expected, expected]))
 
 
 # --- Label encoding ---------------------------------------------------------
