@@ -817,6 +817,72 @@ def test_fit_with_larger_alpha_never_increases_coef_norm(
     assert np.linalg.norm(larger.coef_) <= np.linalg.norm(smaller.coef_) + 1e-7
 
 
+# The same design matrix with three classes, all of them always present.
+_labels_three = hnp.arrays(np.int64, 27, elements=st.integers(0, 2)).map(
+    lambda rest: np.concatenate([[0, 1, 2], rest])
+)
+
+
+@_FEW_EXAMPLES
+@given(y=_labels_three, alpha=_alphas)
+def test_multiclass_predict_proba_is_valid_and_consistent_with_predict(
+    y: FloatArray, alpha: float
+) -> None:
+    model = LogisticRegression(alpha=alpha, **_FIT_KWARGS).fit(_X_FIXED, y)  # type: ignore[arg-type]
+
+    proba = model.predict_proba(_X_FIXED)
+
+    assert np.all((proba >= 0.0) & (proba <= 1.0))
+    np.testing.assert_allclose(proba.sum(axis=1), 1.0, rtol=0, atol=1e-12)
+    np.testing.assert_array_equal(
+        model.predict(_X_FIXED), model.classes_[proba.argmax(axis=1)]
+    )
+
+
+@_FEW_EXAMPLES
+@given(y=_labels_three, alpha=_alphas, new_label=st.permutations(range(3)))
+def test_multiclass_fit_with_permuted_labels_permutes_the_probability_columns(
+    y: FloatArray, alpha: float, new_label: list[int]
+) -> None:
+    model = LogisticRegression(alpha=alpha, **_FIT_KWARGS)  # type: ignore[arg-type]
+
+    original = model.fit(_X_FIXED, y).predict_proba(_X_FIXED)
+    permuted = model.fit(_X_FIXED, np.array(new_label)[y.astype(int)]).predict_proba(
+        _X_FIXED
+    )
+
+    # Class k is now called new_label[k], so its column moves there. No class is
+    # special in the softmax loss, so only round-off separates the results.
+    np.testing.assert_allclose(permuted[:, new_label], original, atol=1e-9)
+
+
+_shifts = st.floats(min_value=-100.0, max_value=100.0)
+
+
+@given(
+    weight_shift=hnp.arrays(np.float64, 3, elements=_shifts),
+    intercept_shift=_shifts,
+)
+def test_multiclass_adding_the_same_parameters_to_every_class_changes_nothing(
+    weight_shift: FloatArray, intercept_shift: float
+) -> None:
+    rng = np.random.default_rng(5)
+    model = LogisticRegression()
+    model.coef_ = rng.normal(size=(3, 3))
+    model.intercept_ = rng.normal(size=3)
+    model.classes_ = np.array([0, 1, 2])
+    model.n_features_in_ = 3
+    original = model.predict_proba(_X_FIXED)
+
+    # Every logit of a sample x moves by the same x @ weight_shift + constant.
+    model.coef_ = model.coef_ + weight_shift
+    model.intercept_ = model.intercept_ + intercept_shift
+    shifted = model.predict_proba(_X_FIXED)
+
+    # Logits reach about 1000, where rounding costs about 1e-13.
+    np.testing.assert_allclose(shifted, original, rtol=0, atol=1e-11)
+
+
 # --- Errors and edge cases --------------------------------------------------
 
 
