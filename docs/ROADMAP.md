@@ -75,18 +75,17 @@ Notes:
     `k - 1` is invisible on small data, because NumPy fully sorts short rows,
     so `test_kneighbors_on_a_large_training_set_matches_a_full_sort` uses 300
     training points.
-  - `mlfs.tree*`: 446 of 478 killed and 1 timeout (a midpoint that rounds
-    up sends both samples left and the tree never stops) before three new
-    tests; the remaining survivors are equivalent (`dtype` that NumPy infers
-    anyway, `None` becoming NaN, root placeholders, `<` against `<=` on exact
-    float ties, entropy placeholders multiplied by zero). Importances are now
+  - `mlfs.tree*`: 448 of 478 killed, plus 1 timeout (a midpoint that rounds
+    up sends both samples left, so the tree never stops growing); the 29
+    survivors are equivalent (`dtype` that NumPy infers anyway, `None`
+    becoming NaN, root placeholders, `<` against `<=` on exact float ties,
+    entropy placeholders multiplied by zero, `argsort` kind). Importances are
     tested with a total decrease below 1, and the tie tolerance with targets
-    around 1e6, where rounding noise would otherwise pick the mirrored feature.
-  - `mlfs.model_selection*`: 232 of 238 killed before one new test; the
-    remaining survivors are equivalent (`argsort` kind on already shuffled
-    ties, a redundant `minlength`, an unused permutation when no share needs
-    rounding). A stratified split with both sizes and a rounded test share now
-    exercises the second random allocation.
+    around 1e6, where rounding noise would otherwise pick a mirrored feature.
+  - `mlfs.model_selection*`: 233 of 238 killed; the 5 survivors are
+    equivalent (`argsort` kind on already shuffled ties, a redundant
+    `minlength`, an unused permutation when no share needs rounding, which
+    changes which valid split a seed gives but not its validity).
 - The decision tree splits impure nodes even when the best split does not
   decrease the impurity, as scikit-learn does, so XOR-like data is learned.
 - Iterative solvers use the shared `gradient_descent` and
