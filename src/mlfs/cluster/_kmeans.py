@@ -277,7 +277,6 @@ class KMeans(BaseClusterer):
             counts[labels[i]] -= 1
             counts[j] = 1
             labels[i] = j
-            d2_min[i] = 0.0
             new_centers[j] = X[i]
         return new_centers
 

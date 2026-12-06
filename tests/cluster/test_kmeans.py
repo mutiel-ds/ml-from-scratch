@@ -1,5 +1,6 @@
 """Tests for mlfs.cluster.KMeans."""
 
+import re
 from typing import Any
 
 import numpy as np
@@ -410,33 +411,53 @@ def test_refit_replaces_previous_results() -> None:
 
 # --- Errors -----------------------------------------------------------------
 
+_TOL_MSG = "tol must be a finite number >= 0, got {}."
+
+
+def _exactly(message: str) -> str:
+    """Regex that matches the whole error message, not just a fragment of it."""
+    return f"^{re.escape(message)}$"
+
 
 @pytest.mark.parametrize(
     ("params", "message"),
     [
-        ({"n_clusters": 0}, "n_clusters must be >= 1"),
-        ({"n_clusters": -2}, "n_clusters must be >= 1"),
-        ({"n_clusters": 2.0}, "n_clusters must be an int"),
-        ({"n_clusters": True}, "n_clusters must be an int"),
-        ({"n_clusters": "3"}, "n_clusters must be an int"),
-        ({"n_clusters": None}, "n_clusters must be an int"),
-        ({"n_init": 0}, "n_init must be >= 1"),
-        ({"n_init": 1.5}, "n_init must be an int"),
-        ({"n_init": True}, "n_init must be an int"),
-        ({"max_iter": 0}, "max_iter must be >= 1"),
-        ({"max_iter": 10.0}, "max_iter must be an int"),
-        ({"max_iter": True}, "max_iter must be an int"),
-        ({"tol": -1e-3}, "tol must be a finite number >= 0"),
-        ({"tol": float("nan")}, "tol must be a finite number >= 0"),
-        ({"tol": float("inf")}, "tol must be a finite number >= 0"),
-        ({"tol": True}, "tol must be a finite number >= 0"),
-        ({"tol": "small"}, "tol must be a finite number >= 0"),
-        ({"init": "forgy"}, "init must be one of"),
-        ({"init": [[0, 0, 0], [1, 1, 1]]}, "init has 3 features but X has 2"),
-        ({"init": [[0, 0]]}, "init has 1 centers but n_clusters=2"),
-        ({"init": [0, 1]}, "Expected a 2D array"),
-        ({"init": [[0, 0], [np.nan, 1]]}, "NaN or infinite"),
-        ({"random_state": "seed"}, "random_state must be"),
+        ({"n_clusters": 0}, "n_clusters must be >= 1, got 0."),
+        ({"n_clusters": -2}, "n_clusters must be >= 1, got -2."),
+        ({"n_clusters": 2.0}, "n_clusters must be an int, got 2.0."),
+        ({"n_clusters": True}, "n_clusters must be an int, got True."),
+        ({"n_clusters": "3"}, "n_clusters must be an int, got '3'."),
+        ({"n_clusters": None}, "n_clusters must be an int, got None."),
+        ({"n_init": 0}, "n_init must be >= 1, got 0."),
+        ({"n_init": 1.5}, "n_init must be an int, got 1.5."),
+        ({"n_init": True}, "n_init must be an int, got True."),
+        ({"max_iter": 0}, "max_iter must be >= 1, got 0."),
+        ({"max_iter": 10.0}, "max_iter must be an int, got 10.0."),
+        ({"max_iter": True}, "max_iter must be an int, got True."),
+        ({"tol": -1e-3}, _TOL_MSG.format(-0.001)),
+        ({"tol": float("nan")}, _TOL_MSG.format("nan")),
+        ({"tol": float("inf")}, _TOL_MSG.format("inf")),
+        ({"tol": True}, _TOL_MSG.format("True")),
+        ({"tol": "small"}, _TOL_MSG.format("'small'")),
+        (
+            {"init": "forgy"},
+            "init must be one of ('k-means++', 'random') or an array of "
+            "starting centers, got 'forgy'.",
+        ),
+        (
+            {"init": [[0, 0, 0], [1, 1, 1]]},
+            "init has 3 features but X has 2.",
+        ),
+        ({"init": [[0, 0]]}, "init has 1 centers but n_clusters=2."),
+        (
+            {"init": [0, 1]},
+            "Expected a 2D array, got a 1D array with shape (2,).",
+        ),
+        ({"init": [[0, 0], [np.nan, 1]]}, "Input contains NaN or infinite values."),
+        (
+            {"random_state": "seed"},
+            "random_state must be None, an int or a numpy.random.Generator, got str.",
+        ),
     ],
     ids=lambda v: str(v) if isinstance(v, str) else "",
 )
@@ -445,12 +466,14 @@ def test_fit_with_invalid_hyperparameter_raises_value_error(
 ) -> None:
     kwargs: dict[str, Any] = {"n_clusters": 2, **params}
 
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError, match=_exactly(message)):
         KMeans(**kwargs).fit(_TWO_BLOBS)
 
 
 def test_fit_with_more_clusters_than_samples_raises_value_error() -> None:
-    with pytest.raises(ValueError, match=r"n_clusters=5 cannot exceed .*\(4\)"):
+    message = "n_clusters=5 cannot exceed the number of samples (4)."
+
+    with pytest.raises(ValueError, match=_exactly(message)):
         KMeans(n_clusters=5).fit(_TWO_BLOBS)
 
 
@@ -459,6 +482,20 @@ def test_fit_with_fewer_distinct_points_than_clusters_raises_value_error(
     init: str,
 ) -> None:
     X = [[1.0, 1.0], [1.0, 1.0], [2.0, 2.0], [2.0, 2.0]]
+    message = (
+        "X has only 2 distinct points, fewer than n_clusters=3. Reduce "
+        "n_clusters or pass explicit starting centers with init."
+    )
+
+    with pytest.raises(ValueError, match=_exactly(message)):
+        KMeans(n_clusters=3, init=init).fit(X)
+
+
+@pytest.mark.parametrize("init", ["k-means++", "random"])
+def test_fit_counts_distinct_rows_not_distinct_values(init: str) -> None:
+    # Guards against np.unique without axis=0: it would flatten the matrix to
+    # the 4 distinct values {1, 2, 3, 4} and accept 3 clusters from 2 rows.
+    X = [[1, 2], [1, 2], [3, 4]]
 
     with pytest.raises(ValueError, match="only 2 distinct points"):
         KMeans(n_clusters=3, init=init).fit(X)
@@ -473,8 +510,9 @@ def test_methods_before_fit_raise_not_fitted_error(method: str) -> None:
 @pytest.mark.parametrize("method", ["predict", "transform", "score"])
 def test_methods_with_wrong_number_of_features_raise_value_error(method: str) -> None:
     model = KMeans(n_clusters=2, init=_TWO_BLOBS_INIT).fit(_TWO_BLOBS)
+    message = "X has 3 features, but the estimator was fitted with 2 features."
 
-    with pytest.raises(ValueError, match="3 features"):
+    with pytest.raises(ValueError, match=_exactly(message)):
         getattr(model, method)([[1.0, 2.0, 3.0]])
 
 
@@ -482,5 +520,197 @@ def test_methods_with_wrong_number_of_features_raise_value_error(method: str) ->
 def test_methods_with_nan_input_raise_value_error(method: str) -> None:
     model = KMeans(n_clusters=2, init=_TWO_BLOBS_INIT).fit(_TWO_BLOBS)
 
-    with pytest.raises(ValueError, match="NaN or infinite"):
+    with pytest.raises(
+        ValueError, match=_exactly("Input contains NaN or infinite values.")
+    ):
         getattr(model, method)([[np.nan, 1.0]])
+
+
+# --- Mutation hardening -----------------------------------------------------
+# Each test names the bug it guards against.
+
+
+def test_default_hyperparameters_are_the_documented_ones() -> None:
+    # Guards against a silently changed default (n_clusters=9, n_init=11, ...).
+    assert KMeans().get_params() == {
+        "n_clusters": 8,
+        "init": "k-means++",
+        "n_init": 10,
+        "max_iter": 300,
+        "tol": 1e-4,
+        "random_state": None,
+    }
+
+
+@pytest.mark.parametrize("seed", range(50))
+def test_kmeans_plus_plus_with_exactly_k_distinct_points_picks_each_once(
+    seed: int,
+) -> None:
+    # Guards against a wrong d2 update (X + center, no axis, dropped p): a
+    # chosen point must have probability 0, so with k distinct points every
+    # one is picked exactly once, whatever the duplicates and the offset.
+    X = np.array([[1, 1]] * 3 + [[3, 5]] * 2 + [[-4, 2]], dtype=np.float64)
+
+    centers = KMeans._kmeans_plus_plus(X, 3, np.random.default_rng(seed))
+
+    np.testing.assert_array_equal(np.unique(centers, axis=0), np.unique(X, axis=0))
+
+
+def test_random_init_draws_distinct_points_from_the_generator() -> None:
+    # Guards against a mis-built random draw (no size, replace=True, wrong
+    # population, branch swapped with k-means++).
+    X, _ = _noisy_data_and_init(seed=10, n_clusters=4)
+    distinct = np.unique(X, axis=0, return_index=True)[1]
+    chosen = np.random.default_rng(0).choice(distinct, size=4, replace=False)
+
+    ours = KMeans(n_clusters=4, init="random", n_init=1, random_state=0).fit(X)
+    expected = KMeans(n_clusters=4, init=X[chosen], n_init=1).fit(X)
+
+    np.testing.assert_array_equal(ours.cluster_centers_, expected.cluster_centers_)
+    np.testing.assert_array_equal(ours.labels_, expected.labels_)
+    assert ours.n_iter_ == expected.n_iter_
+
+
+def test_kmeans_plus_plus_init_seeds_from_the_kmeans_plus_plus_draw() -> None:
+    # Guards against swapping the "random" and "k-means++" branches.
+    X, _ = _noisy_data_and_init(seed=10, n_clusters=4)
+    seeds = KMeans._kmeans_plus_plus(X, 4, np.random.default_rng(0))
+
+    ours = KMeans(n_clusters=4, init="k-means++", n_init=1, random_state=0).fit(X)
+    expected = KMeans(n_clusters=4, init=seeds, n_init=1).fit(X)
+
+    np.testing.assert_array_equal(ours.cluster_centers_, expected.cluster_centers_)
+    np.testing.assert_array_equal(ours.labels_, expected.labels_)
+    assert ours.n_iter_ == expected.n_iter_
+
+
+def test_the_two_string_inits_draw_different_starting_centers() -> None:
+    # Makes the two pinned draws above distinguishable, so that a swap is
+    # caught: the same seed must not lead both branches to the same start.
+    X, _ = _noisy_data_and_init(seed=10, n_clusters=4)
+    distinct = np.unique(X, axis=0, return_index=True)[1]
+    random_start = X[np.random.default_rng(0).choice(distinct, size=4, replace=False)]
+    plus_plus_start = KMeans._kmeans_plus_plus(X, 4, np.random.default_rng(0))
+
+    assert not np.array_equal(random_start, plus_plus_start)
+
+
+@pytest.mark.parametrize("init", ["random", "k-means++"])
+def test_n_init_keeps_the_run_with_the_lowest_inertia(init: str) -> None:
+    # Guards against n_init being ignored, and against comparing the wrong
+    # tuple fields when picking the best run.
+    X, _ = _noisy_data_and_init(seed=10, n_clusters=5)
+    # Five n_init=1 fits sharing one generator consume it exactly like one
+    # n_init=5 fit, so they replay its five runs.
+    rng = np.random.default_rng(4)
+    runs = [
+        KMeans(n_clusters=5, init=init, n_init=1, random_state=rng).fit(X)
+        for _ in range(5)
+    ]
+    inertias = np.array([run.inertia_ for run in runs])
+
+    best = KMeans(n_clusters=5, init=init, n_init=5, random_state=4).fit(X)
+
+    assert len(np.unique(inertias.round(6))) > 1  # the runs really differ
+    assert best.inertia_ == inertias.min()
+    np.testing.assert_array_equal(
+        best.cluster_centers_, runs[int(np.argmin(inertias))].cluster_centers_
+    )
+
+
+def test_tol_uses_the_variance_of_each_feature_separately() -> None:
+    # Guards against a variance over the flattened matrix or over rows: with
+    # one feature around 1000 it is ~70000x larger, which would stop at once.
+    rng = np.random.default_rng(3)
+    X = (
+        rng.normal(size=(80, 2))
+        + np.array([0.0, 1000.0])
+        + 2.0 * rng.integers(0, 3, size=(80, 1))
+    )
+    init = X[rng.choice(80, size=5, replace=False)]
+
+    ours = KMeans(n_clusters=5, init=init, tol=1.0).fit(X)
+    theirs = SklearnKMeans(
+        n_clusters=5, init=init, n_init=1, algorithm="lloyd", tol=1.0
+    ).fit(X)
+
+    assert ours.n_iter_ == theirs.n_iter_ == 2
+
+
+def test_fit_stops_when_the_center_shift_is_below_tol() -> None:
+    # Guards against a wrong shift sign, (new + old)**2 instead of
+    # (new - old)**2. Here shift = 2 and (new + old)**2 = 842, while the
+    # threshold is 0.5 * mean feature variance (25.5) = 12.75. (The huge-tol
+    # test cannot see this: 1e12 exceeds both quantities.)
+    model = KMeans(n_clusters=2, init=_TWO_BLOBS_INIT, tol=0.5).fit(_TWO_BLOBS)
+
+    assert model.n_iter_ == 1
+
+
+def test_fit_stops_when_the_center_shift_equals_tol_exactly() -> None:
+    # Guards against `shift <= tol` becoming `shift < tol`. Centers move from
+    # (0, 1) to (0, 2): shift = 1. Variance of X is 1.25 and 0.8 * 1.25 == 1.0
+    # exactly in floating point, so the threshold equals the shift.
+    X = [[0], [1], [2], [3]]
+
+    model = KMeans(n_clusters=2, init=[[0], [1]], tol=0.8).fit(X)
+
+    assert model.n_iter_ == 1
+
+
+def test_fit_updates_centers_when_every_point_starts_in_cluster_one() -> None:
+    # Guards against the "previous labels" sentinel colliding with real
+    # labels: all points start in cluster 1, which would look converged.
+    X = [[0], [1], [2], [10]]
+
+    model = KMeans(n_clusters=2, init=[[50], [0]]).fit(X)
+
+    # Iter 1: cluster 0 is empty and takes the farthest point, 10; cluster 1
+    # moves to the mean 3.25. Iter 2: {0,1,2} and {10}, centers (10, 1).
+    # Iter 3: unchanged assignment.
+    np.testing.assert_allclose(model.cluster_centers_, [[10], [1]])
+    assert model.n_iter_ == 3
+
+
+def test_score_uses_the_nearest_center_of_every_new_point() -> None:
+    # Guards against scoring with the wrong labels. Centers are (0,1) and
+    # (10,11). (0,0): 1 from the first. (12,11): 4 from the second.
+    # (3,1): 9 from the first. Total 14.
+    model = KMeans(n_clusters=2, init=_TWO_BLOBS_INIT).fit(_TWO_BLOBS)
+
+    assert model.score([[0, 0], [12, 11], [3, 1]]) == pytest.approx(-14.0)
+
+
+def test_update_centers_relocates_empty_clusters_one_at_a_time() -> None:
+    # Guards against the relocation bookkeeping: robbing single-point
+    # clusters (> 1), wrong source count after a move (-= 1), and a second
+    # relocation taking a point from a cluster the first one left with one.
+    # Clusters: 0 = {x=0, 1, 4}, 1 = {x=10} (never movable), 2 and 3 empty.
+    # All d2 are below 1 so a +1.0 sentinel would win if it were wrong.
+    X = np.array([[0.0], [1.0], [4.0], [10.0]])
+    labels = np.array([0, 0, 0, 1])
+    d2_min = np.array([0.6, 0.5, 0.4, 0.9])
+    centers = np.array([[1.0], [10.0], [50.0], [60.0]])
+
+    new = KMeans._update_centers(X, centers, labels, d2_min)
+
+    # Nonempty means use the original assignment: 5/3 and 10. Cluster 2 takes
+    # x=0 (d2 .6); cluster 3 then takes x=1 (.5) from the cluster that still
+    # has two points.
+    np.testing.assert_allclose(new, [[5 / 3], [10.0], [0.0], [1.0]])
+
+
+def test_update_centers_never_takes_a_point_back_from_a_relocated_cluster() -> None:
+    # Guards against `counts[j] = 1` being wrong or the source count growing:
+    # cluster 0 has 2 points, so after losing one it must not lose another,
+    # and the freshly filled cluster 3 (d2 .8) must not be robbed either.
+    X = np.array([[100.0], [101.0], [7.0], [8.0], [9.0], [50.0]])
+    labels = np.array([0, 0, 1, 1, 1, 2])
+    d2_min = np.array([0.8, 0.7, 0.1, 0.2, 0.3, 0.95])
+    centers = np.array([[100.0], [8.0], [50.0], [-1.0], [-2.0]])
+
+    new = KMeans._update_centers(X, centers, labels, d2_min)
+
+    # Cluster 3 takes x=100 (.8); cluster 4 then takes x=9 (.3) from cluster
+    # 1, not x=101 (cluster 0 is down to one point) and not x=100 again.
+    np.testing.assert_allclose(new, [[100.5], [8.0], [50.0], [100.0], [9.0]])
