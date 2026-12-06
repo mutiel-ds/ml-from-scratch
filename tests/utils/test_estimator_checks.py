@@ -168,6 +168,11 @@ class FloatLabels(SplitClusterer):
         return self
 
 
+class PredictsFloatLabels(SplitClusterer):
+    def predict(self, X: ArrayLike) -> NDArray[np.int64]:
+        return super().predict(X).astype(np.float64)
+
+
 class LabelsDisagreeWithPredict(SplitClusterer):
     def fit(self, X: ArrayLike, y: ArrayLike | None = None) -> Self:
         super().fit(X, y)
@@ -289,6 +294,12 @@ def test_check_estimator_with_valid_estimator_passes(estimator: BaseEstimator) -
             "check_clusterer_labels: labels_ must hold integer cluster indices, "
             "got dtype float64",
             id="float-labels",
+        ),
+        pytest.param(
+            PredictsFloatLabels(),
+            "check_clusterer_labels: predict must return integer cluster "
+            "indices, got dtype float64",
+            id="predicts-float-labels",
         ),
         pytest.param(
             LabelsDisagreeWithPredict(),

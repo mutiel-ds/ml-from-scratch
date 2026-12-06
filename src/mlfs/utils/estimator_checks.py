@@ -226,7 +226,12 @@ def check_clusterer_labels(estimator: Supported) -> None:
     assert np.issubdtype(labels.dtype, np.integer), (
         f"labels_ must hold integer cluster indices, got dtype {labels.dtype}"
     )
-    assert np.array_equal(_output(estimator, X), labels), (
+    predicted = _output(estimator, X)
+    # array_equal alone would accept floats such as 1.0 for the label 1.
+    assert np.issubdtype(predicted.dtype, np.integer), (
+        f"predict must return integer cluster indices, got dtype {predicted.dtype}"
+    )
+    assert np.array_equal(predicted, labels), (
         "predict on the training data must reproduce labels_"
     )
 
