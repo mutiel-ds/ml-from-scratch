@@ -1,5 +1,6 @@
 """Tests for mlfs.multiclass.OneVsRestClassifier."""
 
+import re
 from typing import Any, Self
 
 import numpy as np
@@ -102,16 +103,6 @@ def _blobs(n_classes: int, seed: int = 0) -> tuple[FloatArray, NDArray[np.intp]]
 # 1000 iterations (see the same note in test_logistic_regression.py).
 
 
-# check_fitted_attributes compares a deep copy of each hyperparameter with the
-# original using ==, which is identity for estimators, so it cannot accept a
-# hyperparameter that is itself an estimator. The two things it verifies are
-# covered by test_fit_stores_the_estimator_unchanged and
-# test_fit_sets_classes_and_counts.
-_SKIPPED_FITTED_ATTRIBUTES = {
-    "check_fitted_attributes": "compares a copied estimator hyperparameter by identity"
-}
-
-
 @pytest.mark.parametrize(
     "estimator",
     [
@@ -125,16 +116,14 @@ _SKIPPED_FITTED_ATTRIBUTES = {
 def test_one_vs_rest_satisfies_estimator_contract(
     estimator: OneVsRestClassifier,
 ) -> None:
-    check_estimator(estimator, expected_failed_checks=_SKIPPED_FITTED_ATTRIBUTES)
+    check_estimator(estimator)
 
 
 @pytest.mark.filterwarnings("ignore::mlfs.exceptions.ConvergenceWarning")
 def test_one_vs_rest_with_default_estimator_satisfies_estimator_contract() -> None:
     # The default logistic regression does not converge in 1000 steps on this
     # separable data; the warning is not what this test is about.
-    check_estimator(
-        OneVsRestClassifier(), expected_failed_checks=_SKIPPED_FITTED_ATTRIBUTES
-    )
+    check_estimator(OneVsRestClassifier())
 
 
 # --- Known answers ----------------------------------------------------------
@@ -439,20 +428,37 @@ def test_predict_proba_rows_are_distributions(x: list[float]) -> None:
     np.testing.assert_allclose(proba.sum(axis=1), 1.0, rtol=1e-12)
 
 
+def _exactly(message: str) -> str:
+    """Return a ``match`` pattern that requires the whole message to be equal."""
+    return f"^{re.escape(message)}$"
+
+
 # --- Errors and edge cases ------------------------------------------------------
 
 
 def test_fit_with_a_regressor_raises_value_error() -> None:
     model = OneVsRestClassifier(LinearRegression())  # type: ignore[arg-type]
 
-    with pytest.raises(ValueError, match="must be a classifier"):
+    with pytest.raises(
+        ValueError,
+        match=_exactly(
+            "estimator must be a classifier (a BaseClassifier), got LinearRegression."
+        ),
+    ):
         model.fit(*_blobs(3))
 
 
 def test_fit_with_an_estimator_that_cannot_score_raises_value_error() -> None:
     model = OneVsRestClassifier(_PredictOnly())
 
-    with pytest.raises(ValueError, match="neither decision_function nor predict_proba"):
+    with pytest.raises(
+        ValueError,
+        match=_exactly(
+            "_PredictOnly has neither decision_function nor predict_proba, so its "
+            "confidence in a class cannot be compared with the other classes. Use "
+            "another base estimator."
+        ),
+    ):
         model.fit(_X_LINE, _Y_LINE)
 
 

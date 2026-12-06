@@ -107,6 +107,14 @@ class CloningWrapper(BaseRegressor):
         return self.estimator_.predict(X)
 
 
+class CachesInInit(MeanRegressor):
+    """Unfitted, with a private attribute that ends in an underscore."""
+
+    def __init__(self, offset: float = 0.0) -> None:
+        super().__init__(offset)
+        self._cache_: dict[str, float] = {}
+
+
 # --- Estimators that each break exactly one rule ------------------------------
 
 
@@ -316,6 +324,9 @@ class UnnormalizedProba(FrequencyClassifier):
         pytest.param(CloningWrapper(), id="meta-estimator-default"),
         pytest.param(
             CloningWrapper(MeanRegressor(offset=0.5)), id="meta-estimator-nested"
+        ),
+        pytest.param(
+            CloningWrapper(CachesInInit()), id="nested-estimator-with-private-cache"
         ),
     ],
 )

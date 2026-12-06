@@ -116,12 +116,22 @@ Mutation testing so far:
   `ensure_2d=None`, which acts as `False`. `log_loss` tests cover a negative
   value in a row that sums to 1, a value above 1 alone, the absolute row-sum
   tolerance and clipping at `1 - eps`.
-- `mlfs.utils.estimator_checks*`: 368 of 402 killed; the 34 survivors are
+- `mlfs.utils.estimator_checks*`: 394 of 430 killed after the
+  meta-estimator fix, plus a new test for a nested estimator with a private
+  `_cache_` attribute (not a fitted attribute); the remaining survivors are
   equivalent: other seeds, coefficients or shapes for the generated test data,
   another wrong feature count or NaN position, and `y=None` where `y` is
   ignored or rejected anyway. Tests make sure classifiers and clusterers still
   run the general checks, and that a skipped check does not stop the ones after
   it.
+- `mlfs.multiclass*`: 143 of 157 killed before the error-message tests were
+  made exact (5 message mutants); the remaining survivors are equivalent
+  (`dtype` of arrays that are already float or integer, 0/1 targets as floats,
+  a placeholder divisor that `np.where` never selects, `y_numeric=None`).
+- `check_fitted_attributes` compares a hyperparameter that is an estimator by
+  class and, recursively, by its hyperparameters, and fails if `fit` trains the
+  given estimator instead of a `clone` of it. Before, every meta-estimator
+  failed it, because estimators compare by identity.
 - The StandardScaler property tests keep nonzero values above `1e-100` in
   magnitude: below about `1e-154` the variance underflows into subnormal
   floats, and no scaler (scikit-learn included) can standardize exactly.
