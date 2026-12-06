@@ -11,7 +11,13 @@ import numpy as np
 import pytest
 
 from mlfs._typing import ArrayLike, FloatArray, NDArray
-from mlfs.base import BaseClassifier, BaseEstimator, check_is_fitted
+from mlfs.base import (
+    BaseClassifier,
+    BaseEstimator,
+    BaseRegressor,
+    check_is_fitted,
+    clone,
+)
 from mlfs.utils.estimator_checks import check_estimator
 from mlfs.utils.validation import (
     check_array,
@@ -82,6 +88,23 @@ class FrequencyClassifier(BaseClassifier):
         proba = self.predict_proba(X)
         result: NDArray[Any] = self.classes_[np.argmax(proba, axis=1)]
         return result
+
+
+class CloningWrapper(BaseRegressor):
+    """A meta-estimator that fits a clone of the estimator it is given."""
+
+    def __init__(self, estimator: MeanRegressor | None = None) -> None:
+        self.estimator = estimator
+
+    def fit(self, X: ArrayLike, y: ArrayLike) -> Self:
+        base = MeanRegressor() if self.estimator is None else self.estimator
+        self.estimator_ = clone(base).fit(X, y)
+        self.n_features_in_ = self.estimator_.n_features_in_
+        return self
+
+    def predict(self, X: ArrayLike) -> FloatArray:
+        check_is_fitted(self)
+        return self.estimator_.predict(X)
 
 
 # --- Estimators that each break exactly one rule ------------------------------
@@ -182,6 +205,27 @@ class ListSensitive(MeanRegressor):
         return self
 
 
+class FitsGivenEstimator(CloningWrapper):
+    def fit(self, X: ArrayLike, y: ArrayLike) -> Self:
+        assert self.estimator is not None
+        self.estimator_ = self.estimator.fit(X, y)
+        self.n_features_in_ = self.estimator_.n_features_in_
+        return self
+
+
+class ChangesNestedHyperparameter(CloningWrapper):
+    def fit(self, X: ArrayLike, y: ArrayLike) -> Self:
+        assert self.estimator is not None
+        self.estimator.offset = 1.0
+        return super().fit(X, y)
+
+
+class ReplacesNestedEstimator(CloningWrapper):
+    def fit(self, X: ArrayLike, y: ArrayLike) -> Self:
+        self.estimator = MajorityClassifier()  # type: ignore[assignment]
+        return super().fit(X, y)
+
+
 class ClassifierMutatesX(MajorityClassifier):
     """Classifiers must also pass the general checks, not only their own."""
 
@@ -269,6 +313,10 @@ class UnnormalizedProba(FrequencyClassifier):
         pytest.param(CopiesListParam(weights=[1.0]), id="copied-list-hyperparameter"),
         pytest.param(BincountClassifier(), id="integer-label-classifier"),
         pytest.param(FrequencyClassifier(), id="classifier-with-proba"),
+        pytest.param(CloningWrapper(), id="meta-estimator-default"),
+        pytest.param(
+            CloningWrapper(MeanRegressor(offset=0.5)), id="meta-estimator-nested"
+        ),
     ],
 )
 def test_check_estimator_with_valid_estimator_passes(estimator: BaseEstimator) -> None:
@@ -358,6 +406,27 @@ def test_check_estimator_with_valid_estimator_passes(estimator: BaseEstimator) -
             ListSensitive(),
             "check_accepts_lists: lists and arrays gave different results",
             id="list-sensitive",
+        ),
+        pytest.param(
+            FitsGivenEstimator(MeanRegressor()),
+            "check_fitted_attributes: fit fitted the estimator given as "
+            "hyperparameter 'estimator'; fit a copy made with mlfs.base.clone "
+            "instead",
+            id="fits-given-estimator",
+        ),
+        pytest.param(
+            ChangesNestedHyperparameter(MeanRegressor()),
+            "check_fitted_attributes: fit modified the hyperparameter "
+            "'estimator'; store learned values in attributes with a trailing "
+            "underscore instead",
+            id="changes-nested-hyperparameter",
+        ),
+        pytest.param(
+            ReplacesNestedEstimator(MeanRegressor()),
+            "check_fitted_attributes: fit modified the hyperparameter "
+            "'estimator'; store learned values in attributes with a trailing "
+            "underscore instead",
+            id="replaces-nested-estimator",
         ),
         pytest.param(
             ClassifierMutatesX(),

@@ -206,10 +206,45 @@ def check_fitted_attributes(estimator: Supported) -> None:
         "fit must set n_features_in_ to the number of columns of X"
     )
     for name, value in params_before.items():
-        assert estimator.get_params()[name] == value, (
+        current = estimator.get_params()[name]
+        if isinstance(current, BaseEstimator):
+            assert not _fitted_attributes(current), (
+                f"fit fitted the estimator given as hyperparameter {name!r}; "
+                "fit a copy made with mlfs.base.clone instead"
+            )
+        assert _same_hyperparameter(value, current), (
             f"fit modified the hyperparameter {name!r}; store learned values "
             "in attributes with a trailing underscore instead"
         )
+
+
+def _fitted_attributes(estimator: BaseEstimator) -> list[str]:
+    """Return the public attributes with a trailing underscore."""
+    return [
+        name
+        for name in vars(estimator)
+        if name.endswith("_") and not name.startswith("_")
+    ]
+
+
+def _same_hyperparameter(before: object, after: object) -> bool:
+    """Compare a deep-copied hyperparameter with its current value.
+
+    Estimators compare by identity, so a deep copy of one never equals the
+    original; estimator-valued hyperparameters (as in meta-estimators) are
+    compared by class and, recursively, by their own hyperparameters.
+    """
+    if isinstance(before, BaseEstimator):
+        if type(after) is not type(before):
+            return False
+        params_before = before.get_params()
+        # Same class as before, so an estimator with the same parameter names.
+        params_after = after.get_params()
+        return all(
+            _same_hyperparameter(value, params_after[name])
+            for name, value in params_before.items()
+        )
+    return bool(before == after)
 
 
 def check_output_shape(estimator: Supported) -> None:

@@ -24,6 +24,7 @@ enough to reuse.
 | Gaussian Naive Bayes | `mlfs.naive_bayes.GaussianNB` | Done |
 | PCA | `mlfs.decomposition.PCA` | Done |
 | Standardization | `mlfs.preprocessing.StandardScaler` | Done |
+| One-vs-rest (any classifier to multiclass) | `mlfs.multiclass.OneVsRestClassifier` | Done |
 
 Also available: `mlfs.model_selection.train_test_split` (with stratification),
 metrics (`mean_squared_error`, `r2_score`, `accuracy_score`, `log_loss`), input
@@ -92,6 +93,10 @@ tree learns, fits a piecewise constant curve, shows overfitting as
 matters: kNN accuracy and gradient-descent iterations with and without it,
 fitting the scaler on the training split only.
 
+[`examples/one_vs_rest.py`](examples/one_vs_rest.py) compares one-vs-rest with
+softmax logistic regression on the same multiclass data, and wraps a
+decision tree.
+
 ## Design
 
 Every estimator follows the same contract, defined in
@@ -144,6 +149,7 @@ src/mlfs/
 ├── preprocessing/         # StandardScaler
 ├── tree/                  # DecisionTreeClassifier, DecisionTreeRegressor
 ├── metrics/               # regression and classification metrics
+├── multiclass/            # OneVsRestClassifier
 ├── model_selection/       # train_test_split
 └── utils/
     ├── validation.py      # input validation shared by all estimators
