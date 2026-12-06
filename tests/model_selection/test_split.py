@@ -316,6 +316,20 @@ def test_stratified_split_with_both_sizes_matches_sklearn_counts() -> None:
     )
 
 
+def test_stratified_test_allocation_rounds_from_what_train_left_over() -> None:
+    # Train takes 2 of each class (an exact share), leaving 3 + 3 + 3 rows.
+    # Test wants 4 of those 9: shares of 4/3 floor to 1 each, and the one
+    # missing row goes to a class drawn at random.
+    y = np.repeat([0, 1, 2], 5)
+
+    _, _, y_train, y_test = train_test_split(
+        np.arange(15), y, train_size=6, test_size=4, stratify=y, random_state=0
+    )
+
+    assert np.bincount(y_train).tolist() == [2, 2, 2]
+    assert sorted(np.bincount(y_test, minlength=3).tolist()) == [1, 1, 2]
+
+
 # --- Properties ------------------------------------------------------------
 
 

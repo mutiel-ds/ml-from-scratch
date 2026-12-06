@@ -348,6 +348,32 @@ def test_ties_between_features_are_broken_by_lowest_feature_index() -> None:
     assert model.tree_.feature[0] == 0
 
 
+def test_tie_tolerance_scales_with_the_node_impurity() -> None:
+    # Feature 1 mirrors feature 0, so both give the same partition, but the
+    # cumulative sums run in opposite orders and round differently. With targets
+    # around 1e6 that noise is far above any fixed tolerance, so only a
+    # tolerance proportional to the node's impurity keeps the documented
+    # tie-break (lowest feature index). This seed is one where the noise alone
+    # would pick feature 1.
+    rng = np.random.default_rng(15)
+    x = rng.permutation(8).astype(np.float64)
+    X = np.column_stack([x, -x])
+    y = rng.normal(size=8) * 1e3 + 1e6
+
+    model = DecisionTreeRegressor(max_depth=1).fit(X, y)
+
+    assert model.tree_.feature[0] == 0
+
+
+def test_feature_importances_are_normalized_when_the_total_decrease_is_below_one() -> (
+    None
+):
+    # The only split decreases the squared error by 2 * 0.05**2 = 0.005.
+    model = DecisionTreeRegressor().fit([[1.0], [2.0]], [0.0, 0.1])
+
+    assert model.feature_importances_.tolist() == [1.0]
+
+
 def test_ties_between_thresholds_are_broken_by_lowest_threshold() -> None:
     # Cutting after the first or after the last sample is equally good.
     X = [[1.0], [2.0], [3.0], [4.0]]
