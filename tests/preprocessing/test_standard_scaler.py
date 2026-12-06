@@ -181,10 +181,14 @@ def test_standard_scaler_matches_scikit_learn_on_constant_and_offset_columns() -
 
 # --- Properties -------------------------------------------------------------
 
+# Nonzero magnitudes stay above 1e-100: below about 1e-154 the variance (a
+# square) underflows into subnormal floats with only a few significant bits,
+# and no scaler can then standardize exactly (scikit-learn gives the same
+# inexact values, for example +/-0.922 for the column [5.8e-162, 0]).
 _matrices = hnp.arrays(
     dtype=np.float64,
     shape=hnp.array_shapes(min_dims=2, max_dims=2, min_side=2, max_side=12),
-    elements=st.floats(-1e6, 1e6),
+    elements=st.one_of(st.just(0.0), st.floats(1e-100, 1e6), st.floats(-1e6, -1e-100)),
 )
 
 

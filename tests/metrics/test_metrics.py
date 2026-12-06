@@ -459,6 +459,25 @@ def test_log_loss_accepts_rows_off_by_rounding_noise() -> None:
     assert result == pytest.approx(-np.log(0.7 + 1e-10), rel=1e-12)
 
 
+def test_log_loss_row_sum_tolerance_is_absolute_and_about_1_5e_8() -> None:
+    # The tolerance is sqrt(eps) ~ 1.49e-8, absolute (rtol=0): 1.2e-8 is
+    # accepted, 1e-6 is not, although NumPy's default rtol=1e-5 would accept it.
+    log_loss([1], [[0.3, 0.7 + 1.2e-8]], labels=[0, 1])
+
+    with pytest.raises(ValueError, match=r"^The rows of y_proba must sum to 1\.$"):
+        log_loss([1], [[0.3, 0.7 + 1e-6]], labels=[0, 1])
+
+
+def test_log_loss_clips_a_certain_correct_prediction_below_one() -> None:
+    eps = np.finfo(np.float64).eps
+
+    result = log_loss([0, 1], [[1.0, 0.0], [0.0, 1.0]])
+
+    # Both probabilities are clipped to 1 - eps, so the loss is tiny but not 0.
+    assert result == pytest.approx(-np.log(1 - eps), rel=1e-12)
+    assert result > 0.0
+
+
 # --- log_loss: reference and properties ---------------------------------------
 
 
@@ -589,6 +608,20 @@ def test_log_loss_does_not_modify_its_inputs() -> None:
             None,
             "y_proba values must lie in [0, 1].",
             id="outside-unit-interval",
+        ),
+        pytest.param(
+            [0, 1, 2],
+            [[-0.1, 0.6, 0.5], [0.2, 0.3, 0.5], [0.2, 0.3, 0.5]],
+            None,
+            "y_proba values must lie in [0, 1].",
+            id="negative-value-in-a-row-summing-to-one",
+        ),
+        pytest.param(
+            [0, 1],
+            [[1.5, 0.0], [0.5, 0.5]],
+            None,
+            "y_proba values must lie in [0, 1].",
+            id="value-above-one-without-negatives",
         ),
         pytest.param(
             [0, 1],

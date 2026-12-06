@@ -182,6 +182,22 @@ class ListSensitive(MeanRegressor):
         return self
 
 
+class ClassifierMutatesX(MajorityClassifier):
+    """Classifiers must also pass the general checks, not only their own."""
+
+    def fit(self, X: ArrayLike, y: ArrayLike) -> Self:
+        np.asarray(X)[0, 0] = 0.0
+        return super().fit(X, y)
+
+
+class ClustererSkipsFeatureCheck(SplitClusterer):
+    """Clusterers must also pass the general checks, not only their own."""
+
+    def predict(self, X: ArrayLike) -> NDArray[np.int64]:
+        check_is_fitted(self)
+        return self._assign(check_array(X))
+
+
 class MissingLabels(SplitClusterer):
     def fit(self, X: ArrayLike, y: ArrayLike | None = None) -> Self:
         super().fit(X, y)
@@ -344,6 +360,17 @@ def test_check_estimator_with_valid_estimator_passes(estimator: BaseEstimator) -
             id="list-sensitive",
         ),
         pytest.param(
+            ClassifierMutatesX(),
+            "check_fit_does_not_mutate_inputs: fit modified X in place",
+            id="classifier-mutates-x",
+        ),
+        pytest.param(
+            ClustererSkipsFeatureCheck(),
+            "check_n_features_mismatch_raises: data with the wrong number of "
+            "features did not raise ValueError",
+            id="clusterer-skips-feature-check",
+        ),
+        pytest.param(
             UnsortedClasses(),
             "check_classifier_multiclass: classes_ must be the sorted training "
             "labels [1, 2, 4], got [4, 2, 1]",
@@ -447,6 +474,15 @@ def test_check_estimator_skips_expected_failed_checks() -> None:
         PredictsClassIndices(),
         expected_failed_checks={"check_classifier_multiclass": "known limitation"},
     )
+
+
+def test_check_estimator_runs_the_checks_after_a_skipped_one() -> None:
+    # check_nan_raises comes before check_accepts_lists, which still has to run.
+    with pytest.raises(AssertionError, match="failed check_accepts_lists"):
+        check_estimator(
+            ListSensitive(),
+            expected_failed_checks={"check_nan_raises": "skipped on purpose"},
+        )
 
 
 def test_check_estimator_with_inapplicable_expected_failed_check_raises() -> None:

@@ -109,6 +109,23 @@ estimator.
 | `check_estimator` also checks classifiers on three classes (`check_classifier_multiclass`), with `expected_failed_checks` for combinations that cannot pass by design | `mlfs.utils.estimator_checks` | Done |
 | `clone` for meta-estimators (copies hyperparameters, clones nested estimators unfitted) | `mlfs.base` | Done |
 
+Mutation testing so far:
+
+- `mlfs.preprocessing*`: all 92 mutants killed.
+- `mlfs.metrics*`: 160 of 172 killed before new `log_loss` tests (a negative
+  value in a row that sums to 1, a value above 1 alone, the absolute row-sum
+  tolerance, clipping at `1 - eps`); the 3 survivors left are `ensure_2d=None`,
+  which acts as `False`.
+- `mlfs.utils.estimator_checks*`: 365 of 402 killed before new tests
+  (classifiers and clusterers must still run the general checks, and a skipped
+  check must not stop the ones after it). The remaining survivors are
+  equivalent: other seeds, coefficients or shapes for the generated test data,
+  another wrong feature count or NaN position, and `y=None` where `y` is
+  ignored or rejected anyway.
+- The StandardScaler property tests keep nonzero values above `1e-100` in
+  magnitude: below about `1e-154` the variance underflows into subnormal
+  floats, and no scaler (scikit-learn included) can standardize exactly.
+
 Why later: plain gradient descent is 25 to 250 times slower than
 scikit-learn's L-BFGS in `examples/logistic_regression.py`, but a faster
 solver serves every iterative model, so it is built once, after the Phase 2
