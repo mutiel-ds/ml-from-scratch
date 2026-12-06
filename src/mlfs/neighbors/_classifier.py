@@ -7,7 +7,7 @@ import numpy as np
 from mlfs._typing import ArrayLike, FloatArray, NDArray
 from mlfs.base import BaseClassifier
 from mlfs.neighbors._common import _NeighborsMixin
-from mlfs.utils.validation import check_X_y
+from mlfs.utils.validation import check_X_y, encode_labels
 
 __all__ = ["KNeighborsClassifier"]
 
@@ -131,11 +131,8 @@ class KNeighborsClassifier(_NeighborsMixin, BaseClassifier):
         """
         self._check_params()
         X_checked, y_checked = check_X_y(X, y, y_numeric=False)
-        # np.unique would silently treat NaN as one more class label.
-        if y_checked.dtype.kind == "f" and not np.all(np.isfinite(y_checked)):
-            raise ValueError("y contains NaN or infinite values.")
         self._store_training_data(X_checked)
-        self.classes_, self.y_fit_ = np.unique(y_checked, return_inverse=True)
+        self.classes_, self.y_fit_ = encode_labels(y_checked)
         return self
 
     def predict_proba(self, X: ArrayLike) -> FloatArray:

@@ -16,6 +16,7 @@ __all__ = [
     "check_array",
     "check_n_features",
     "check_random_state",
+    "encode_labels",
 ]
 
 
@@ -139,6 +140,49 @@ def check_n_features(X: FloatArray, n_features_in: int) -> None:
             f"X has {X.shape[1]} features, but the estimator was fitted with "
             f"{n_features_in} features."
         )
+
+
+def encode_labels(y: ArrayLike) -> tuple[NDArray[Any], NDArray[np.intp]]:
+    """Map class labels to the integers ``0, ..., n_classes - 1``.
+
+    Classifiers call this in ``fit`` on the ``y`` returned by
+    ``check_X_y(X, y, y_numeric=False)``, so that every classifier accepts the
+    same labels and rejects the same invalid ones.
+
+    Parameters
+    ----------
+    y : array-like of shape (n_samples,)
+        Labels of any sortable dtype, for example integers, booleans or
+        strings.
+
+    Returns
+    -------
+    classes : ndarray of shape (n_classes,)
+        The sorted unique labels.
+    indices : ndarray of shape (n_samples,)
+        The position of each label in ``classes``, so that
+        ``classes[indices]`` equals ``y``.
+
+    Raises
+    ------
+    ValueError
+        If ``y`` has NaN or infinite values.
+
+    Examples
+    --------
+    >>> from mlfs.utils.validation import encode_labels
+    >>> classes, indices = encode_labels(["dog", "cat", "dog"])
+    >>> classes
+    array(['cat', 'dog'], dtype='<U3')
+    >>> indices
+    array([1, 0, 1])
+    """
+    y_arr = np.asarray(y)
+    # np.unique would silently treat NaN as one more class label.
+    if y_arr.dtype.kind in "fc" and not np.all(np.isfinite(y_arr)):
+        raise ValueError("y contains NaN or infinite values.")
+    classes, indices = np.unique(y_arr, return_inverse=True)
+    return classes, indices
 
 
 def check_random_state(seed: RandomState) -> np.random.Generator:

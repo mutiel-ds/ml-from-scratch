@@ -6,7 +6,12 @@ import numpy as np
 
 from mlfs._typing import ArrayLike, FloatArray, NDArray
 from mlfs.base import BaseClassifier, check_is_fitted
-from mlfs.utils.validation import check_array, check_n_features, check_X_y
+from mlfs.utils.validation import (
+    check_array,
+    check_n_features,
+    check_X_y,
+    encode_labels,
+)
 
 __all__ = ["GaussianNB"]
 
@@ -34,34 +39,6 @@ def _logsumexp(A: FloatArray) -> FloatArray:
     # keepdims gives shape (n_samples, 1), which broadcasts across the columns.
     total: FloatArray = row_max[:, 0] + np.log(np.exp(A - row_max).sum(axis=1))
     return total
-
-
-def _encode_labels(y: NDArray[Any]) -> tuple[NDArray[Any], NDArray[np.intp]]:
-    """Map arbitrary class labels to the integers ``0, ..., n_classes - 1``.
-
-    Parameters
-    ----------
-    y : ndarray of shape (n_samples,)
-        Labels of any sortable dtype, for example integers or strings.
-
-    Returns
-    -------
-    classes : ndarray of shape (n_classes,)
-        The sorted unique labels.
-    indices : ndarray of shape (n_samples,)
-        The position of each label in ``classes``, so that
-        ``classes[indices]`` equals ``y``.
-
-    Raises
-    ------
-    ValueError
-        If ``y`` has NaN or infinite values.
-    """
-    # np.unique would silently treat NaN as one more class label.
-    if y.dtype.kind == "f" and not np.all(np.isfinite(y)):
-        raise ValueError("y contains NaN or infinite values.")
-    classes, indices = np.unique(y, return_inverse=True)
-    return classes, indices
 
 
 class GaussianNB(BaseClassifier):
@@ -242,7 +219,7 @@ class GaussianNB(BaseClassifier):
         """
         self._check_params()
         X_checked, y_checked = check_X_y(X, y, y_numeric=False)
-        classes, indices = _encode_labels(y_checked)
+        classes, indices = encode_labels(y_checked)
         n_classes = len(classes)
         n_samples, n_features = X_checked.shape
 

@@ -65,6 +65,8 @@ estimator. The rules:
    - turns predictable numerical failures (for example `np.linalg.LinAlgError`
      on a singular system) into a `ValueError` that says how to fix them;
    - validates data with `check_X_y` (or `check_array` for transformers);
+     classifiers then turn labels into `classes_` and integer indices with
+     `encode_labels` from `mlfs.utils.validation`;
    - never modifies the caller's arrays in place;
    - stores everything it learns in attributes with a trailing underscore
      (`coef_`, `intercept_`), always including `n_features_in_`;

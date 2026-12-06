@@ -12,6 +12,7 @@ from mlfs.utils.validation import (
     check_n_features,
     check_random_state,
     check_X_y,
+    encode_labels,
 )
 
 finite_floats = st.floats(
@@ -336,3 +337,81 @@ def test_check_random_state_with_invalid_type_raises_value_error_naming_it(
         rf"got {type_name}\.$",
     ):
         check_random_state(seed)  # type: ignore[arg-type]
+
+
+# --- encode_labels ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("y", "expected_classes", "expected_indices"),
+    [
+        (["no", "yes", "yes", "no"], ["no", "yes"], [0, 1, 1, 0]),
+        (["b", "a", "b", "b"], ["a", "b"], [1, 0, 1, 1]),
+        ([-1, 1, 1, -1], [-1, 1], [0, 1, 1, 0]),
+        ([5, 2, 2, 5], [2, 5], [1, 0, 0, 1]),
+        ([False, True, True, False], [False, True], [0, 1, 1, 0]),
+        (["c", "a", "b", "a"], ["a", "b", "c"], [2, 0, 1, 0]),
+        ([0.5, 2.5, 2.5], [0.5, 2.5], [0, 1, 1]),
+        ([7, 7, 7], [7], [0, 0, 0]),
+    ],
+    ids=[
+        "strings",
+        "unsorted-strings",
+        "minus-one-one",
+        "unsorted-ints",
+        "bools",
+        "three-classes",
+        "finite-floats",
+        "single-class",
+    ],
+)
+def test_encode_labels_maps_each_label_to_its_sorted_position(
+    y: list[object], expected_classes: list[object], expected_indices: list[int]
+) -> None:
+    classes, indices = encode_labels(y)
+
+    # classes are the sorted unique labels, and each sample gets the position
+    # of its label among them.
+    np.testing.assert_array_equal(classes, expected_classes)
+    np.testing.assert_array_equal(indices, expected_indices)
+
+
+@pytest.mark.parametrize(
+    "y",
+    [
+        np.array([0.0, 1.0, np.nan]),
+        np.array([0.0, 1.0, np.inf]),
+        np.array([0.0, 1.0, -np.inf]),
+        np.array([0.0, 1.0 + 0.0j, complex(np.nan, 0.0)]),
+    ],
+    ids=["nan", "inf", "minus-inf", "complex-nan"],
+)
+def test_encode_labels_with_non_finite_label_raises_value_error(
+    y: np.ndarray,
+) -> None:
+    with pytest.raises(ValueError, match=r"^y contains NaN or infinite values\.$"):
+        encode_labels(y)
+
+
+def test_encode_labels_does_not_modify_its_input() -> None:
+    y = np.array([3, 1, 2])
+
+    encode_labels(y)
+
+    np.testing.assert_array_equal(y, [3, 1, 2])
+
+
+@given(
+    hnp.arrays(
+        dtype=np.int64,
+        shape=st.integers(min_value=1, max_value=30),
+        elements=st.integers(min_value=-5, max_value=5),
+    )
+)
+def test_encode_labels_round_trips_and_returns_sorted_unique_classes(
+    y: np.ndarray,
+) -> None:
+    classes, indices = encode_labels(y)
+
+    np.testing.assert_array_equal(classes[indices], y)
+    assert np.all(np.diff(classes) > 0)

@@ -18,11 +18,11 @@ enough to reuse.
 | Linear regression | `mlfs.linear_model.LinearRegression` | Done |
 | Ridge regression | `mlfs.linear_model.Ridge` | Done |
 | Logistic regression (binary and multiclass) | `mlfs.linear_model.LogisticRegression` | Done |
-| k-nearest neighbors | `mlfs.neighbors` | Planned |
-| k-means | `mlfs.cluster.KMeans` | Planned |
+| k-nearest neighbors | `mlfs.neighbors.KNeighborsClassifier`, `KNeighborsRegressor` | Done |
+| k-means (k-means++ initialization) | `mlfs.cluster.KMeans` | Done |
 | Decision tree (CART) | `mlfs.tree` | Planned |
-| Gaussian Naive Bayes | `mlfs.naive_bayes.GaussianNB` | Planned |
-| PCA | `mlfs.decomposition.PCA` | Planned |
+| Gaussian Naive Bayes | `mlfs.naive_bayes.GaussianNB` | Done |
+| PCA | `mlfs.decomposition.PCA` | Done |
 
 Also available: metrics (`mean_squared_error`, `r2_score`, `accuracy_score`),
 input validation, and the estimator base classes. See
@@ -70,6 +70,18 @@ string labels with two and three classes (softmax), shows the effect of
 regularization and feature scaling, and explains why separable data needs
 `alpha > 0`.
 
+[`examples/knn.py`](examples/knn.py) shows the bias/variance trade-off in
+`n_neighbors` and why distance-based models need scaled features.
+
+[`examples/naive_bayes.py`](examples/naive_bayes.py) shows how class priors
+shift the decision and why `var_smoothing` matters for constant features.
+
+[`examples/kmeans.py`](examples/kmeans.py) uses the elbow method and compares
+k-means++ with random initialization.
+
+[`examples/pca.py`](examples/pca.py) projects correlated data to 2-D, finds how
+many components keep 95% of the variance and measures reconstruction error.
+
 ## Design
 
 Every estimator follows the same contract, defined in
@@ -107,7 +119,11 @@ uv run mypy                    # strict type checking
 src/mlfs/
 ├── base.py                # estimator base classes and check_is_fitted
 ├── exceptions.py          # NotFittedError, ConvergenceWarning
+├── cluster/               # KMeans
+├── decomposition/         # PCA
 ├── linear_model/          # LinearRegression, Ridge, LogisticRegression
+├── naive_bayes/           # GaussianNB
+├── neighbors/             # KNeighborsClassifier, KNeighborsRegressor
 ├── metrics/               # regression and classification metrics
 └── utils/
     ├── validation.py      # input validation shared by all estimators

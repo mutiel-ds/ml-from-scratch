@@ -39,18 +39,24 @@ What the first session taught us, now reflected in `CLAUDE.md` and the
 | Ridge regression (`solve`, augmented `lstsq`, gradient descent) | `mlfs.linear_model` | `ridge` | Done |
 | Logistic regression (binary, L2, gradient descent) | `mlfs.linear_model` | `logistic-regression` | Done |
 | Multiclass logistic regression (softmax; `coef_` is `(1, n_features)` for two classes, `(n_classes, n_features)` otherwise) | `mlfs.linear_model` | `logistic-multiclass` | Done |
-| k-nearest neighbors (`KNeighborsClassifier`, `KNeighborsRegressor`) | `mlfs.neighbors` | `knn` | In progress |
-| k-means (k-means++ init) | `mlfs.cluster` | `kmeans` | Planned |
+| k-nearest neighbors (`KNeighborsClassifier`, `KNeighborsRegressor`) | `mlfs.neighbors` | `knn` | Done |
+| k-means (k-means++ init) | `mlfs.cluster` | `kmeans` | Done |
 | Decision tree (CART) | `mlfs.tree` | `decision-tree` | Planned |
-| Gaussian Naive Bayes | `mlfs.naive_bayes` | `naive-bayes` | In progress |
-| PCA | `mlfs.decomposition` | `pca` | In progress |
+| Gaussian Naive Bayes | `mlfs.naive_bayes` | `naive-bayes` | Done |
+| PCA | `mlfs.decomposition` | `pca` | Done |
 | Train/test split | `mlfs.model_selection` | `train-test-split` | Planned |
 
 Notes:
 
 - `BaseClusterer` is in `mlfs.base` (`labels_`, `predict`, inherited
   `fit_predict`), and `check_estimator` runs `check_clusterer_labels` on
-  clusterers, so the k-means session can start once it is committed.
+  clusterers.
+- Classifiers encode labels with the shared `encode_labels` in
+  `mlfs.utils.validation` (sorted classes, NaN and infinite labels
+  rejected), which replaced three private copies.
+- Mutation testing could not run for kNN, k-means, Naive Bayes and PCA:
+  mutmut refuses native Windows and the development machine has no WSL. It
+  is still owed for those four modules.
 - Iterative solvers use the shared `gradient_descent` and
   `check_gradient_descent_params` in `mlfs.utils._optimize` (extracted from
   `LinearRegression` and `Ridge`); each estimator supplies only its gradient.

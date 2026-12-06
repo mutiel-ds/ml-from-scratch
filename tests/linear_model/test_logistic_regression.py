@@ -13,7 +13,6 @@ from mlfs._typing import FloatArray
 from mlfs.exceptions import ConvergenceWarning, NotFittedError
 from mlfs.linear_model import LogisticRegression
 from mlfs.linear_model._logistic_regression import (
-    _encode_labels,
     _gradient,
     _sigmoid,
     _softmax,
@@ -322,56 +321,15 @@ def test_softmax_gradient_with_two_classes_matches_binary_with_half_alpha() -> N
 # --- Label encoding ---------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("y", "expected_classes", "expected_indices"),
-    [
-        (["no", "yes", "yes", "no"], ["no", "yes"], [0, 1, 1, 0]),
-        (["b", "a", "b", "b"], ["a", "b"], [1, 0, 1, 1]),
-        ([-1, 1, 1, -1], [-1, 1], [0, 1, 1, 0]),
-        ([5, 2, 2, 5], [2, 5], [1, 0, 0, 1]),
-        ([False, True, True, False], [False, True], [0, 1, 1, 0]),
-        (["c", "a", "b", "a"], ["a", "b", "c"], [2, 0, 1, 0]),
-    ],
-    ids=[
-        "strings",
-        "unsorted-strings",
-        "minus-one-one",
-        "unsorted-ints",
-        "bools",
-        "three-classes",
-    ],
-)
-def test_encode_labels_maps_each_label_to_its_sorted_position(
-    y: list[object], expected_classes: list[object], expected_indices: list[int]
-) -> None:
-    classes, indices = _encode_labels(np.asarray(y))
-
-    # classes are the sorted unique labels, and each sample gets the position
-    # of its label among them.
-    np.testing.assert_array_equal(classes, expected_classes)
-    np.testing.assert_array_equal(indices, expected_indices)
-
-
-def test_encode_labels_with_a_single_class_raises_value_error() -> None:
+def test_fit_with_a_single_class_raises_value_error() -> None:
     with pytest.raises(ValueError, match=r"at least 2 distinct labels.*got 1: \[1\]"):
-        _encode_labels(np.array([1, 1, 1]))
-
-
-def test_encode_labels_with_finite_float_labels_encodes_them() -> None:
-    classes, indices = _encode_labels(np.array([0.5, 2.5, 2.5]))
-
-    np.testing.assert_array_equal(classes, [0.5, 2.5])
-    np.testing.assert_array_equal(indices, [0, 1, 1])
+        LogisticRegression().fit([[0.0], [1.0], [2.0]], [1, 1, 1])
 
 
 @pytest.mark.parametrize("bad", [np.nan, np.inf], ids=["nan", "inf"])
-def test_encode_labels_with_non_finite_float_label_raises_value_error(
-    bad: float,
-) -> None:
-    y = np.array([0.0, 1.0, bad])
-
+def test_fit_with_non_finite_float_label_raises_value_error(bad: float) -> None:
     with pytest.raises(ValueError, match=r"^y contains NaN or infinite values\.$"):
-        _encode_labels(y)
+        LogisticRegression().fit([[0.0], [1.0], [2.0]], [0.0, 1.0, bad])
 
 
 # --- Known answers ----------------------------------------------------------

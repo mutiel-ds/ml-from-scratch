@@ -12,7 +12,7 @@ from sklearn.naive_bayes import GaussianNB as SklearnGaussianNB
 from mlfs._typing import FloatArray
 from mlfs.exceptions import NotFittedError
 from mlfs.naive_bayes import GaussianNB
-from mlfs.naive_bayes._gaussian_nb import _encode_labels, _logsumexp
+from mlfs.naive_bayes._gaussian_nb import _logsumexp
 from mlfs.utils.estimator_checks import check_estimator
 
 # --- Contract ---------------------------------------------------------------
@@ -129,13 +129,6 @@ def test_logsumexp_matches_hand_computed_value_for_huge_negative_inputs() -> Non
     result = _logsumexp(np.array([[-1000.0, -1000.0], [0.0, -np.inf]]))
 
     np.testing.assert_allclose(result, [-1000.0 + np.log(2.0), 0.0], rtol=1e-12)
-
-
-def test_encode_labels_maps_labels_to_sorted_positions() -> None:
-    classes, indices = _encode_labels(np.array(["b", "a", "b"]))
-
-    np.testing.assert_array_equal(classes, ["a", "b"])
-    np.testing.assert_array_equal(indices, [1, 0, 1])
 
 
 # --- Reference: scikit-learn ------------------------------------------------
