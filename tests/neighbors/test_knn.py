@@ -277,6 +277,29 @@ def test_kneighbors_without_query_matches_scikit_learn_leave_one_out() -> None:
     np.testing.assert_array_equal(our_indices, their_indices)
 
 
+@pytest.mark.parametrize("k", [1, 2, 5, 17])
+def test_kneighbors_on_a_large_training_set_matches_a_full_sort(k: int) -> None:
+    # NumPy's partition sorts short rows completely, so on small training sets
+    # a partition around the wrong position still reads the right k-th
+    # distance. A few hundred points take the real selection algorithm, where
+    # only the exact position is guaranteed.
+    X, y, queries = _random_data(n_samples=300)
+
+    ours = KNeighborsRegressor(n_neighbors=k).fit(X, y)
+    theirs = SklearnKNeighborsRegressor(n_neighbors=k, algorithm="brute").fit(X, y)
+    our_distances, our_indices = ours.kneighbors(queries)
+
+    all_distances = np.linalg.norm(queries[:, None, :] - X[None, :, :], axis=2)
+    expected_indices = np.argsort(all_distances, axis=1, kind="stable")[:, :k]
+    np.testing.assert_array_equal(our_indices, expected_indices)
+    np.testing.assert_allclose(
+        our_distances,
+        np.take_along_axis(all_distances, expected_indices, axis=1),
+        atol=1e-10,
+    )
+    np.testing.assert_array_equal(our_indices, theirs.kneighbors(queries)[1])
+
+
 # --- Properties -------------------------------------------------------------
 
 # Small integers make many distances tie, which stresses the tie-breaking rule.
