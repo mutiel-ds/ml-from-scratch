@@ -51,8 +51,10 @@ All four must pass before work counts as done.
 Read `src/mlfs/base.py` and `src/mlfs/utils/validation.py` before writing an
 estimator. The rules:
 
-1. Subclass `BaseRegressor`, `BaseClassifier` or `BaseTransformer` from
-   `mlfs.base`.
+1. Subclass `BaseRegressor`, `BaseClassifier`, `BaseTransformer` or
+   `BaseClusterer` from `mlfs.base`. A clusterer stores the training
+   assignments in `labels_` (integer array), and `predict` on the training
+   data must reproduce them; `fit_predict` is inherited.
 2. `__init__` takes every hyperparameter as an explicit keyword argument with a
    default (no `*args`/`**kwargs`) and stores each one **unchanged** under the
    same name. No validation or computation in `__init__`.

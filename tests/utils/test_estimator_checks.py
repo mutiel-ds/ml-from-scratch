@@ -14,7 +14,13 @@ from mlfs._typing import ArrayLike, FloatArray, NDArray
 from mlfs.base import BaseClassifier, BaseEstimator, check_is_fitted
 from mlfs.utils.estimator_checks import check_estimator
 from mlfs.utils.validation import check_array, check_n_features, check_X_y
-from toy_estimators import Centerer, MajorityClassifier, MeanRegressor, NoisyRegressor
+from toy_estimators import (
+    Centerer,
+    MajorityClassifier,
+    MeanRegressor,
+    NoisyRegressor,
+    SplitClusterer,
+)
 
 # --- Estimators that follow the contract --------------------------------------
 
@@ -148,6 +154,27 @@ class ListSensitive(MeanRegressor):
         return self
 
 
+class MissingLabels(SplitClusterer):
+    def fit(self, X: ArrayLike, y: ArrayLike | None = None) -> Self:
+        super().fit(X, y)
+        del self.labels_
+        return self
+
+
+class FloatLabels(SplitClusterer):
+    def fit(self, X: ArrayLike, y: ArrayLike | None = None) -> Self:
+        super().fit(X, y)
+        self.labels_ = self.labels_.astype(np.float64)
+        return self
+
+
+class LabelsDisagreeWithPredict(SplitClusterer):
+    def fit(self, X: ArrayLike, y: ArrayLike | None = None) -> Self:
+        super().fit(X, y)
+        self.labels_ = 1 - self.labels_
+        return self
+
+
 # --- Tests --------------------------------------------------------------------
 
 
@@ -158,6 +185,7 @@ class ListSensitive(MeanRegressor):
         pytest.param(NoisyRegressor(), id="seeded-random-regressor"),
         pytest.param(MajorityClassifier(), id="classifier"),
         pytest.param(Centerer(), id="transformer"),
+        pytest.param(SplitClusterer(), id="clusterer"),
         pytest.param(StoresEqualCopy(), id="equal-copy-of-hyperparameter"),
         pytest.param(CopiesListParam(weights=[1.0]), id="copied-list-hyperparameter"),
         pytest.param(BincountClassifier(), id="integer-label-classifier"),
@@ -251,6 +279,23 @@ def test_check_estimator_with_valid_estimator_passes(estimator: BaseEstimator) -
             "check_accepts_lists: lists and arrays gave different results",
             id="list-sensitive",
         ),
+        pytest.param(
+            MissingLabels(),
+            "check_clusterer_labels: fit must set labels_ to an array of shape (30,)",
+            id="missing-labels",
+        ),
+        pytest.param(
+            FloatLabels(),
+            "check_clusterer_labels: labels_ must hold integer cluster indices, "
+            "got dtype float64",
+            id="float-labels",
+        ),
+        pytest.param(
+            LabelsDisagreeWithPredict(),
+            "check_clusterer_labels: predict on the training data must reproduce "
+            "labels_",
+            id="labels-disagree-with-predict",
+        ),
     ],
 )
 def test_check_estimator_with_broken_estimator_names_the_failed_check(
@@ -267,8 +312,8 @@ def test_check_estimator_with_unsupported_estimator_type_raises_type_error() -> 
 
     with pytest.raises(
         TypeError,
-        match=r"^BaseEstimator must subclass BaseRegressor, BaseClassifier or "
-        r"BaseTransformer\.$",
+        match=r"^BaseEstimator must subclass BaseRegressor, BaseClassifier, "
+        r"BaseTransformer or BaseClusterer\.$",
     ):
         check_estimator(estimator)
 

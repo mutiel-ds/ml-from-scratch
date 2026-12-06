@@ -21,6 +21,7 @@ import numpy as np
 from mlfs._typing import FloatArray, NDArray
 from mlfs.base import (
     BaseClassifier,
+    BaseClusterer,
     BaseEstimator,
     BaseRegressor,
     BaseTransformer,
@@ -32,7 +33,7 @@ __all__ = ["check_estimator"]
 _N_SAMPLES = 30
 _N_FEATURES = 3
 
-Supported: TypeAlias = BaseRegressor | BaseClassifier | BaseTransformer
+Supported: TypeAlias = BaseRegressor | BaseClassifier | BaseTransformer | BaseClusterer
 """Estimator kinds that ``check_estimator`` knows how to exercise."""
 
 Check = Callable[[Supported], None]
@@ -44,21 +45,26 @@ def check_estimator(estimator: BaseEstimator) -> None:
     Parameters
     ----------
     estimator : BaseEstimator
-        An unfitted instance of a regressor, classifier or transformer.
+        An unfitted instance of a regressor, classifier, transformer or
+        clusterer.
 
     Raises
     ------
     AssertionError
         If a check fails. The message names the failing check.
     TypeError
-        If the estimator is not a regressor, classifier or transformer.
+        If the estimator is not a regressor, classifier, transformer or
+        clusterer.
     """
-    if not isinstance(estimator, BaseRegressor | BaseClassifier | BaseTransformer):
+    if not isinstance(estimator, Supported):
         raise TypeError(
             f"{type(estimator).__name__} must subclass BaseRegressor, "
-            "BaseClassifier or BaseTransformer."
+            "BaseClassifier, BaseTransformer or BaseClusterer."
         )
-    for check in _CHECKS:
+    checks = _CHECKS
+    if isinstance(estimator, BaseClusterer):
+        checks += (check_clusterer_labels,)
+    for check in checks:
         try:
             check(_fresh(estimator))
         except AssertionError as exc:
@@ -207,6 +213,22 @@ def check_accepts_lists(estimator: Supported) -> None:
     other = _fresh(estimator)
     got = _output(_fit(other, X.tolist(), y.tolist()), X.tolist())
     assert np.allclose(got, expected), "lists and arrays gave different results"
+
+
+def check_clusterer_labels(estimator: Supported) -> None:
+    """Check that ``fit`` stores integer ``labels_`` that ``predict`` reproduces."""
+    X, y = _make_data(estimator)
+    _fit(estimator, X, y)
+    labels = np.asarray(getattr(estimator, "labels_", None))
+    assert labels.shape == (_N_SAMPLES,), (
+        f"fit must set labels_ to an array of shape ({_N_SAMPLES},)"
+    )
+    assert np.issubdtype(labels.dtype, np.integer), (
+        f"labels_ must hold integer cluster indices, got dtype {labels.dtype}"
+    )
+    assert np.array_equal(_output(estimator, X), labels), (
+        "predict on the training data must reproduce labels_"
+    )
 
 
 # Order matters: determinism is checked before list support, because the list

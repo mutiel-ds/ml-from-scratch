@@ -10,7 +10,13 @@ from typing import Any, Self
 import numpy as np
 
 from mlfs._typing import ArrayLike, FloatArray, NDArray
-from mlfs.base import BaseClassifier, BaseRegressor, BaseTransformer, check_is_fitted
+from mlfs.base import (
+    BaseClassifier,
+    BaseClusterer,
+    BaseRegressor,
+    BaseTransformer,
+    check_is_fitted,
+)
 from mlfs.utils.validation import (
     check_array,
     check_n_features,
@@ -88,3 +94,23 @@ class Centerer(BaseTransformer):
         X_arr = check_array(X)
         check_n_features(X_arr, self.n_features_in_)
         return X_arr - self.mean_
+
+
+class SplitClusterer(BaseClusterer):
+    """Splits samples into two clusters at the training mean of feature 0."""
+
+    def fit(self, X: ArrayLike, y: ArrayLike | None = None) -> Self:
+        X_arr = check_array(X)
+        self.n_features_in_ = X_arr.shape[1]
+        self.threshold_ = float(X_arr[:, 0].mean())
+        self.labels_ = self._assign(X_arr)
+        return self
+
+    def predict(self, X: ArrayLike) -> NDArray[np.int64]:
+        check_is_fitted(self)
+        X_arr = check_array(X)
+        check_n_features(X_arr, self.n_features_in_)
+        return self._assign(X_arr)
+
+    def _assign(self, X: FloatArray) -> NDArray[np.int64]:
+        return (X[:, 0] > self.threshold_).astype(np.int64)

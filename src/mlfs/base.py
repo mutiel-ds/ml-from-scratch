@@ -15,12 +15,15 @@ import inspect
 from abc import ABC, abstractmethod
 from typing import Any, Self
 
+import numpy as np
+
 from mlfs._typing import ArrayLike, FloatArray, NDArray
 from mlfs.exceptions import NotFittedError
 from mlfs.metrics import accuracy_score, r2_score
 
 __all__ = [
     "BaseClassifier",
+    "BaseClusterer",
     "BaseEstimator",
     "BaseRegressor",
     "BaseTransformer",
@@ -176,6 +179,45 @@ class BaseTransformer(BaseEstimator, ABC):
             Transformed data.
         """
         return self.fit(X, y).transform(X)
+
+
+class BaseClusterer(BaseEstimator, ABC):
+    """Base class for clusterers: unsupervised grouping of samples into clusters.
+
+    ``fit`` must store the cluster index of every training sample in
+    ``labels_``, an integer array of shape ``(n_samples,)``, and ``predict``
+    must assign new samples to the learned clusters, so that predicting on the
+    training data reproduces ``labels_``.
+    """
+
+    labels_: NDArray[np.int64]
+
+    @abstractmethod
+    def fit(self, X: ArrayLike, y: ArrayLike | None = None) -> Self:
+        """Learn the clusters from ``X``; ``y`` is ignored."""
+
+    @abstractmethod
+    def predict(self, X: ArrayLike) -> NDArray[np.int64]:
+        """Return the cluster index of each sample, shape ``(n_samples,)``."""
+
+    def fit_predict(
+        self, X: ArrayLike, y: ArrayLike | None = None
+    ) -> NDArray[np.int64]:
+        """Fit to ``X`` and return the cluster index of each training sample.
+
+        Parameters
+        ----------
+        X : array-like of shape (n_samples, n_features)
+            Training data.
+        y : None
+            Ignored; present for API consistency.
+
+        Returns
+        -------
+        labels : ndarray of shape (n_samples,)
+            The fitted ``labels_``.
+        """
+        return self.fit(X, y).labels_
 
 
 def check_is_fitted(estimator: BaseEstimator) -> None:

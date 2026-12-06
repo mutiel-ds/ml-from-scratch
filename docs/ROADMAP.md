@@ -39,17 +39,18 @@ What the first session taught us, now reflected in `CLAUDE.md` and the
 | Ridge regression (`solve`, augmented `lstsq`, gradient descent) | `mlfs.linear_model` | `ridge` | Done |
 | Logistic regression (binary, L2, gradient descent) | `mlfs.linear_model` | `logistic-regression` | Done |
 | Multiclass logistic regression (softmax; `coef_` is `(1, n_features)` for two classes, `(n_classes, n_features)` otherwise) | `mlfs.linear_model` | `logistic-multiclass` | Done |
-| k-nearest neighbors | `mlfs.neighbors` | `knn` | Planned |
+| k-nearest neighbors (`KNeighborsClassifier`, `KNeighborsRegressor`) | `mlfs.neighbors` | `knn` | In progress |
 | k-means (k-means++ init) | `mlfs.cluster` | `kmeans` | Planned |
 | Decision tree (CART) | `mlfs.tree` | `decision-tree` | Planned |
-| Gaussian Naive Bayes | `mlfs.naive_bayes` | `naive-bayes` | Planned |
-| PCA | `mlfs.decomposition` | `pca` | Planned |
+| Gaussian Naive Bayes | `mlfs.naive_bayes` | `naive-bayes` | In progress |
+| PCA | `mlfs.decomposition` | `pca` | In progress |
 | Train/test split | `mlfs.model_selection` | `train-test-split` | Planned |
 
 Notes:
 
-- k-means needs a `BaseClusterer` in `mlfs.base`; the coordinator adds it
-  before that session starts.
+- `BaseClusterer` is in `mlfs.base` (`labels_`, `predict`, inherited
+  `fit_predict`), and `check_estimator` runs `check_clusterer_labels` on
+  clusterers, so the k-means session can start once it is committed.
 - Iterative solvers use the shared `gradient_descent` and
   `check_gradient_descent_params` in `mlfs.utils._optimize` (extracted from
   `LinearRegression` and `Ridge`); each estimator supplies only its gradient.

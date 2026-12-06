@@ -11,7 +11,7 @@ import pytest
 from mlfs._typing import ArrayLike
 from mlfs.base import BaseEstimator, BaseRegressor, check_is_fitted
 from mlfs.exceptions import NotFittedError
-from toy_estimators import Centerer, MajorityClassifier, MeanRegressor
+from toy_estimators import Centerer, MajorityClassifier, MeanRegressor, SplitClusterer
 
 # --- Estimators used only in this module --------------------------------------
 
@@ -218,6 +218,26 @@ def test_fit_transform_passes_y_to_fit() -> None:
     transformer.fit_transform([[0.0], [1.0]], [5.0, 6.0])
 
     assert transformer.y_seen_ == [5.0, 6.0]
+
+
+# --- BaseClusterer -----------------------------------------------------------
+
+
+def test_fit_predict_returns_labels_of_training_data() -> None:
+    X = [[0.0], [1.0], [5.0], [6.0]]
+
+    result = SplitClusterer().fit_predict(X)
+
+    # the mean of feature 0 is 3, so the last two samples are above it
+    np.testing.assert_array_equal(result, [0, 0, 1, 1])
+
+
+def test_fit_predict_fits_the_estimator() -> None:
+    clusterer = SplitClusterer()
+
+    clusterer.fit_predict([[0.0], [2.0]])
+
+    assert clusterer.threshold_ == 1.0
 
 
 # --- check_is_fitted ----------------------------------------------------------
