@@ -112,16 +112,16 @@ estimator.
 Mutation testing so far:
 
 - `mlfs.preprocessing*`: all 92 mutants killed.
-- `mlfs.metrics*`: 160 of 172 killed before new `log_loss` tests (a negative
+- `mlfs.metrics*`: 169 of 172 killed; the 3 survivors pass
+  `ensure_2d=None`, which acts as `False`. `log_loss` tests cover a negative
   value in a row that sums to 1, a value above 1 alone, the absolute row-sum
-  tolerance, clipping at `1 - eps`); the 3 survivors left are `ensure_2d=None`,
-  which acts as `False`.
-- `mlfs.utils.estimator_checks*`: 365 of 402 killed before new tests
-  (classifiers and clusterers must still run the general checks, and a skipped
-  check must not stop the ones after it). The remaining survivors are
+  tolerance and clipping at `1 - eps`.
+- `mlfs.utils.estimator_checks*`: 368 of 402 killed; the 34 survivors are
   equivalent: other seeds, coefficients or shapes for the generated test data,
   another wrong feature count or NaN position, and `y=None` where `y` is
-  ignored or rejected anyway.
+  ignored or rejected anyway. Tests make sure classifiers and clusterers still
+  run the general checks, and that a skipped check does not stop the ones after
+  it.
 - The StandardScaler property tests keep nonzero values above `1e-100` in
   magnitude: below about `1e-154` the variance underflows into subnormal
   floats, and no scaler (scikit-learn included) can standardize exactly.
