@@ -54,12 +54,17 @@ Notes:
 - Classifiers encode labels with the shared `encode_labels` in
   `mlfs.utils.validation` (sorted classes, NaN and infinite labels
   rejected), which replaced three private copies.
-- Mutation testing could not run for kNN, k-means, Naive Bayes and PCA:
-  mutmut refuses native Windows and the development machine has no WSL. The
-  on-demand **Mutation testing** workflow (`.github/workflows/mutation.yml`)
-  runs it on Linux; it is still owed for `mlfs.neighbors*`, `mlfs.cluster*`,
-  `mlfs.naive_bayes*`, `mlfs.decomposition*` and the new
-  `mlfs.utils.validation*` code.
+- mutmut refuses native Windows, so the Phase 2 modules were mutation-tested
+  with the on-demand **Mutation testing** workflow
+  (`.github/workflows/mutation.yml`), which runs on Linux with single-threaded
+  BLAS (multi-threaded BLAS made harmless mutants time out).
+  - `mlfs.cluster*`: 367 of 398 killed; the 31 survivors are equivalent
+    (einsum subscript case, `copy=`/`out=` flags, dead initial values,
+    exact ties).
+  - `mlfs.utils.validation*`: 85 of 88 killed; the 3 survivors are equivalent
+    (`None` for a boolean flag, a substring test on dtype kinds).
+  - `mlfs.neighbors*`, `mlfs.naive_bayes*`, `mlfs.decomposition*`: 11 real
+    survivors are being fixed; re-run after those test changes merge.
 - Iterative solvers use the shared `gradient_descent` and
   `check_gradient_descent_params` in `mlfs.utils._optimize` (extracted from
   `LinearRegression` and `Ridge`); each estimator supplies only its gradient.
