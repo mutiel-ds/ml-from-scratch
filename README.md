@@ -23,6 +23,7 @@ enough to reuse.
 | Decision tree (CART) | `mlfs.tree.DecisionTreeClassifier`, `DecisionTreeRegressor` | Done |
 | Gaussian Naive Bayes | `mlfs.naive_bayes.GaussianNB` | Done |
 | PCA | `mlfs.decomposition.PCA` | Done |
+| Standardization | `mlfs.preprocessing.StandardScaler` | Done |
 
 Also available: `mlfs.model_selection.train_test_split` (with stratification),
 metrics (`mean_squared_error`, `r2_score`, `accuracy_score`, `log_loss`), input
@@ -87,6 +88,10 @@ many components keep 95% of the variance and measures reconstruction error.
 tree learns, fits a piecewise constant curve, shows overfitting as
 `max_depth` grows and ranks features by importance.
 
+[`examples/standard_scaler.py`](examples/standard_scaler.py) shows why scaling
+matters: kNN accuracy and gradient-descent iterations with and without it,
+fitting the scaler on the training split only.
+
 ## Design
 
 Every estimator follows the same contract, defined in
@@ -136,6 +141,7 @@ src/mlfs/
 ├── linear_model/          # LinearRegression, Ridge, LogisticRegression
 ├── naive_bayes/           # GaussianNB
 ├── neighbors/             # KNeighborsClassifier, KNeighborsRegressor
+├── preprocessing/         # StandardScaler
 ├── tree/                  # DecisionTreeClassifier, DecisionTreeRegressor
 ├── metrics/               # regression and classification metrics
 ├── model_selection/       # train_test_split
