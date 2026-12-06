@@ -1,5 +1,7 @@
 """Tests for mlfs.naive_bayes.GaussianNB."""
 
+import math
+import re
 from typing import Any
 
 import numpy as np
@@ -321,9 +323,22 @@ def test_fit_is_invariant_to_the_order_of_the_training_samples(
 # --- Errors and edge cases --------------------------------------------------
 
 
+def _exact(message: str) -> str:
+    """Return a ``match=`` pattern that accepts only ``message``, in full."""
+    return f"^{re.escape(message)}$"
+
+
+_ZERO_VARIANCE_MESSAGE = (
+    "Some feature has zero variance within a class and var_smoothing is too "
+    "small to fix it; use a positive var_smoothing, for example 1e-9."
+)
+
+
 @pytest.mark.parametrize("value", [-1.0, np.nan, np.inf, -np.inf])
 def test_fit_with_invalid_var_smoothing_raises_value_error(value: float) -> None:
-    with pytest.raises(ValueError, match="var_smoothing must be finite and >= 0"):
+    with pytest.raises(
+        ValueError, match=_exact(f"var_smoothing must be finite and >= 0, got {value}.")
+    ):
         GaussianNB(var_smoothing=value).fit(_X_KNOWN, _Y_KNOWN)
 
 
@@ -332,23 +347,33 @@ def test_fit_with_zero_var_smoothing_is_accepted() -> None:
 
 
 def test_fit_with_priors_of_wrong_length_raises_value_error() -> None:
-    with pytest.raises(ValueError, match=r"priors must have shape \(2,\)"):
+    message = (
+        "priors must have shape (2,), one probability per class, but got shape (3,)."
+    )
+    with pytest.raises(ValueError, match=_exact(message)):
         GaussianNB(priors=[0.2, 0.3, 0.5]).fit(_X_KNOWN, _Y_KNOWN)
 
 
 def test_fit_with_two_dimensional_priors_raises_value_error() -> None:
-    with pytest.raises(ValueError, match=r"priors must have shape \(2,\)"):
+    message = (
+        "priors must have shape (2,), one probability per class, but got shape (1, 2)."
+    )
+    with pytest.raises(ValueError, match=_exact(message)):
         GaussianNB(priors=[[0.5, 0.5]]).fit(_X_KNOWN, _Y_KNOWN)
 
 
 @pytest.mark.parametrize("bad", [np.nan, np.inf])
 def test_fit_with_non_finite_priors_raises_value_error(bad: float) -> None:
-    with pytest.raises(ValueError, match="priors must be finite and non-negative"):
+    with pytest.raises(
+        ValueError, match=_exact("priors must be finite and non-negative.")
+    ):
         GaussianNB(priors=[0.5, bad]).fit(_X_KNOWN, _Y_KNOWN)
 
 
 def test_fit_with_negative_priors_raises_value_error() -> None:
-    with pytest.raises(ValueError, match="priors must be finite and non-negative"):
+    with pytest.raises(
+        ValueError, match=_exact("priors must be finite and non-negative.")
+    ):
         GaussianNB(priors=[1.5, -0.5]).fit(_X_KNOWN, _Y_KNOWN)
 
 
@@ -356,12 +381,13 @@ def test_fit_with_negative_priors_raises_value_error() -> None:
 def test_fit_with_priors_not_summing_to_one_raises_value_error(
     priors: list[float],
 ) -> None:
-    with pytest.raises(ValueError, match="priors must sum to 1"):
+    message = f"priors must sum to 1, but they sum to {sum(priors)}."
+    with pytest.raises(ValueError, match=_exact(message)):
         GaussianNB(priors=priors).fit(_X_KNOWN, _Y_KNOWN)
 
 
 def test_fit_with_non_numeric_priors_raises_value_error() -> None:
-    with pytest.raises(ValueError, match="priors could not be converted"):
+    with pytest.raises(ValueError, match=r"^priors could not be converted to floats: "):
         GaussianNB(priors=["a", "b"]).fit(_X_KNOWN, _Y_KNOWN)
 
 
@@ -374,14 +400,14 @@ def test_fit_with_priors_summing_to_one_up_to_rounding_is_accepted() -> None:
 
 
 def test_fit_with_all_constant_data_and_no_smoothing_raises_value_error() -> None:
-    with pytest.raises(ValueError, match="use a positive var_smoothing"):
+    with pytest.raises(ValueError, match=_exact(_ZERO_VARIANCE_MESSAGE)):
         GaussianNB(var_smoothing=0.0).fit([[1.0], [1.0]], [0, 1])
 
 
 def test_fit_with_class_constant_feature_and_no_smoothing_raises_value_error() -> None:
     # Class 0 has x = 5 twice (variance 0) while the data overall varies, so
     # epsilon would be 0 and the density of class 0 degenerate.
-    with pytest.raises(ValueError, match="use a positive var_smoothing"):
+    with pytest.raises(ValueError, match=_exact(_ZERO_VARIANCE_MESSAGE)):
         GaussianNB(var_smoothing=0.0).fit([[5.0], [5.0], [1.0], [3.0]], [0, 0, 1, 1])
 
 
@@ -403,12 +429,14 @@ def test_fit_with_class_of_one_sample_gives_it_variance_epsilon() -> None:
 
 
 def test_fit_with_nan_in_float_labels_raises_value_error() -> None:
-    with pytest.raises(ValueError, match="y contains NaN or infinite values"):
+    with pytest.raises(ValueError, match=_exact("y contains NaN or infinite values.")):
         GaussianNB().fit([[0.0], [1.0]], [0.0, np.nan])
 
 
 def test_fit_with_two_dimensional_labels_raises_value_error() -> None:
-    with pytest.raises(ValueError, match="1D"):
+    with pytest.raises(
+        ValueError, match=_exact("Expected y to be a 1D array, got shape (2, 1).")
+    ):
         GaussianNB().fit([[0.0], [1.0]], [[0], [1]])
 
 
@@ -423,14 +451,19 @@ def test_predict_methods_with_wrong_number_of_features_raise_value_error(
 ) -> None:
     model = GaussianNB().fit(_X_KNOWN, _Y_KNOWN)
 
-    with pytest.raises(ValueError, match="2 features, but the estimator was fitted"):
+    with pytest.raises(
+        ValueError,
+        match=_exact("X has 2 features, but the estimator was fitted with 1 features."),
+    ):
         getattr(model, method)([[0.0, 1.0]])
 
 
 def test_predict_proba_with_nan_raises_value_error() -> None:
     model = GaussianNB().fit(_X_KNOWN, _Y_KNOWN)
 
-    with pytest.raises(ValueError, match="NaN or infinite"):
+    with pytest.raises(
+        ValueError, match=_exact("Input contains NaN or infinite values.")
+    ):
         model.predict_proba([[np.nan]])
 
 
@@ -441,3 +474,39 @@ def test_fit_does_not_alias_the_priors_given_by_the_caller() -> None:
     model.class_prior_[0] = 0.0
 
     np.testing.assert_array_equal(priors, [0.5, 0.5])
+
+
+# --- Normalizing constant ---------------------------------------------------
+
+
+def test_joint_log_likelihood_matches_hand_computed_gaussian_log_density() -> None:
+    # The Gaussian normalizing constant -0.5 * log(2 * pi * var) is identical
+    # for every class, so it cancels in predict, predict_proba and
+    # predict_log_proba. The private method is the only place where it is
+    # observable, hence it is tested directly.
+    # Class "a": mean 0, variance 1, prior 0.25; class "b": mean 4, variance 1,
+    # prior 0.75. At x = 1: (x - mean)^2 / var is 1 for "a" and 9 for "b".
+    model = GaussianNB(priors=[0.25, 0.75], var_smoothing=0.0)
+    model.fit(_X_KNOWN, _Y_KNOWN)
+    log_2pi = math.log(2 * math.pi)
+
+    jll = model._joint_log_likelihood([[1.0]])
+
+    expected = [
+        [
+            math.log(0.25) - 0.5 * (log_2pi + 1.0),
+            math.log(0.75) - 0.5 * (log_2pi + 9.0),
+        ]
+    ]
+    np.testing.assert_allclose(jll, expected, rtol=1e-12)
+
+
+def test_joint_log_likelihood_with_variance_four_scales_the_constant() -> None:
+    # One class with samples 0 and 4: mean 2, variance (4 + 4) / 2 = 4. At
+    # x = 4: -0.5 * (log(2 * pi * 4) + (4 - 2)^2 / 4) with prior 1.
+    model = GaussianNB(var_smoothing=0.0).fit([[0.0], [4.0]], [0, 0])
+
+    jll = model._joint_log_likelihood([[4.0]])
+
+    expected = -0.5 * (math.log(2 * math.pi * 4.0) + 1.0)
+    np.testing.assert_allclose(jll, [[expected]], rtol=1e-12)
