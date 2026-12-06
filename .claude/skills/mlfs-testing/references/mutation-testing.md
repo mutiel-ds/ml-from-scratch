@@ -26,6 +26,14 @@ uv run mutmut show <mutant-name>        # show the diff of one mutant
 
 Run it on the module you changed, not the whole package, while iterating.
 
+mutmut refuses to run on native Windows (it needs WSL). From a Windows
+machine, use the **Mutation testing** workflow in
+`.github/workflows/mutation.yml` instead: start it from the GitHub Actions tab
+with a pattern such as `mlfs.cluster*`. It runs on Linux, writes a table of
+mutant statuses and the diff of every mutant that was not killed to the run
+summary, and uploads the lists as the `mutmut-results` artifact. It tests the
+pushed branch, so work must be pushed before it can be checked.
+
 ## Handling survivors
 
 For each surviving mutant, decide which case it is:

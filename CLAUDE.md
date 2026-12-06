@@ -125,6 +125,10 @@ mutation testing. In short, each algorithm's test module must include:
 
 Reach 100% line and branch coverage of the new module, then run mutation
 testing on it (`uv run mutmut run "mlfs.<module>*"`) and report survivors.
+mutmut does not run on native Windows: there, skip it, say so in the report
+and name the code you think is weakest against mutations. The owner then runs
+the **Mutation testing** workflow (`.github/workflows/mutation.yml`) on Linux
+from the GitHub Actions tab with that module pattern.
 
 ## Definition of done and final report
 

@@ -55,8 +55,11 @@ Notes:
   `mlfs.utils.validation` (sorted classes, NaN and infinite labels
   rejected), which replaced three private copies.
 - Mutation testing could not run for kNN, k-means, Naive Bayes and PCA:
-  mutmut refuses native Windows and the development machine has no WSL. It
-  is still owed for those four modules.
+  mutmut refuses native Windows and the development machine has no WSL. The
+  on-demand **Mutation testing** workflow (`.github/workflows/mutation.yml`)
+  runs it on Linux; it is still owed for `mlfs.neighbors*`, `mlfs.cluster*`,
+  `mlfs.naive_bayes*`, `mlfs.decomposition*` and the new
+  `mlfs.utils.validation*` code.
 - Iterative solvers use the shared `gradient_descent` and
   `check_gradient_descent_params` in `mlfs.utils._optimize` (extracted from
   `LinearRegression` and `Ridge`); each estimator supplies only its gradient.

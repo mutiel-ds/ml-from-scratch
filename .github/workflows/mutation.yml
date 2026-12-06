@@ -1,0 +1,87 @@
+name: Mutation testing
+
+# Mutation testing runs the test suite once per mutant, so it is far slower than
+# CI and is started by hand from the Actions tab instead of on every push. It
+# runs on Linux because mutmut does not support native Windows.
+on:
+  workflow_dispatch:
+    inputs:
+      module:
+        description: 'Mutant name pattern, for example "mlfs.cluster*". Leave empty to mutate all of src/mlfs.'
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  mutmut:
+    name: mutmut ${{ inputs.module || '(all modules)' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      HYPOTHESIS_PROFILE: ci
+      # Passed through the environment, not interpolated into the script, so the
+      # input cannot inject shell code.
+      MODULE: ${{ inputs.module }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+      - run: uv sync --locked
+
+      - name: Run mutmut
+        # Quoted so the shell does not expand the "*" in the pattern.
+        run: |
+          if [ -n "$MODULE" ]; then
+            uv run mutmut run "$MODULE"
+          else
+            uv run mutmut run
+          fi
+
+      - name: Summarize results
+        if: success() || failure()
+        run: |
+          # `results --all true` also lists killed mutants, so every status can be
+          # counted. Mutants outside the pattern are "not checked": drop them.
+          uv run mutmut results --all true | sed 's/^ *//' \
+            | grep -v ': not checked$' > results.txt || true
+          grep -v -e ': killed$' -e ': caught by type check$' results.txt \
+            > not-killed.txt || true
+
+          {
+            echo "## Mutation testing: ${MODULE:-all modules}"
+            echo
+            echo "| Status | Mutants |"
+            echo "|---|---|"
+            sed 's/^.*: //' results.txt | sort | uniq -c \
+              | awk '{ n = $1; $1 = ""; sub(/^ /, ""); print "| " $0 " | " n " |" }'
+            echo "| **total** | $(wc -l < results.txt) |"
+            echo
+            if [ -s not-killed.txt ]; then
+              echo "### Mutants not killed"
+              echo
+              echo "Each one is a missing test, a weak assertion or an equivalent"
+              echo "mutant; see the mlfs-testing skill. The first 100 are shown."
+              echo
+              head -n 100 not-killed.txt | while IFS= read -r line; do
+                echo '```diff'
+                uv run mutmut show "${line%%:*}" < /dev/null
+                echo '```'
+              done
+            else
+              echo "Every mutant was killed."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload results
+        if: success() || failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutmut-results
+          path: |
+            results.txt
+            not-killed.txt
+          if-no-files-found: ignore

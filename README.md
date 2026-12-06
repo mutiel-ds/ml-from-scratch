@@ -111,7 +111,14 @@ uv run pre-commit install      # run checks on every commit
 uv run pytest --cov            # tests with coverage
 uv run ruff check              # lint
 uv run mypy                    # strict type checking
+uv run mutmut run "mlfs.cluster*"   # mutation testing (Linux, macOS or WSL)
 ```
+
+Mutation testing checks that the tests would catch real bugs: mutmut makes
+small changes to the code and expects some test to fail for each one. It is
+too slow for every push, so it runs on demand in the
+[Mutation testing](.github/workflows/mutation.yml) workflow, which takes a
+module pattern and lists every surviving mutant in the run summary.
 
 ## Project layout
 
