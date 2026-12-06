@@ -449,3 +449,34 @@ def test_pca_inverse_transform_with_wrong_column_count_raises_value_error() -> N
 
     with pytest.raises(ValueError, match="X has 3 columns, but the estimator keeps 2"):
         pca.inverse_transform(np.ones((4, 3)))
+
+
+# --- Mutation-testing additions ---------------------------------------------
+
+
+def test_pca_whiten_does_not_rescale_a_zero_variance_component() -> None:
+    # Training points on y = 2x: mean (2, 4), axes (1, 2)/sqrt(5) with variance
+    # 5 and (2, -1)/sqrt(5) with variance 0. The new point (3, 4) is off the
+    # line; centered it is (1, 0), so its scores are 1/sqrt(5) and 2/sqrt(5).
+    # The variance-5 axis is divided by sqrt(5); the zero-variance one must be
+    # left alone (scale 1), not divided by anything else.
+    pca = PCA(whiten=True).fit([[1, 2], [2, 4], [3, 6]])
+
+    Z = pca.transform([[3, 4]])
+
+    np.testing.assert_allclose(Z, [[1 / 5, 2 / np.sqrt(5)]], atol=1e-12)
+    np.testing.assert_allclose(pca.inverse_transform(Z), [[3, 4]], atol=1e-12)
+
+
+def test_pca_float_threshold_equal_to_cumulative_ratio_needs_the_next_component() -> (
+    None
+):
+    # Ratios are exactly [0.5, 0.5]: one component reaches 0.5 but does not
+    # exceed it, so the strictly-greater rule keeps both.
+    X = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+
+    ours = PCA(n_components=0.5).fit(X)
+    ref = sk_decomposition.PCA(n_components=0.5, svd_solver="full").fit(X)
+
+    assert ours.n_components_ == 2
+    assert ours.n_components_ == ref.n_components_
