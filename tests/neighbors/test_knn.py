@@ -54,6 +54,18 @@ def test_knn_satisfies_estimator_contract(
     check_estimator(estimator_class(**params))
 
 
+@pytest.mark.parametrize("estimator_class", ESTIMATORS, ids=ESTIMATOR_IDS)
+def test_knn_default_hyperparameters_match_scikit_learn(
+    estimator_class: type[KNeighborsClassifier] | type[KNeighborsRegressor],
+) -> None:
+    # These defaults are public API, and the same as scikit-learn's.
+    assert estimator_class().get_params() == {
+        "n_neighbors": 5,
+        "weights": "uniform",
+        "p": 2,
+    }
+
+
 # --- Known answers ----------------------------------------------------------
 
 
