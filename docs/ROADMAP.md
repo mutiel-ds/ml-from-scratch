@@ -69,12 +69,12 @@ Notes:
   - `mlfs.decomposition*`: 130 of 135 killed; the 5 survivors are equivalent
     (`full_matrices` variants keep the same leading components, dividing by
     a sign of +/-1, a comparison exactly at machine epsilon).
-  - `mlfs.neighbors*`: 258 of 271 killed; 12 survivors are equivalent
+  - `mlfs.neighbors*`: 259 of 271 killed; the 12 survivors are equivalent
     (default `axis` and case-insensitive `kind`, einsum subscript case,
-    placeholders that are never read). One is real: partitioning at `k - 2`
-    instead of `k - 1` is invisible on small data, because NumPy fully sorts
-    short rows. `test_kneighbors_on_a_large_training_set_matches_a_full_sort`
-    (300 training points) kills it; confirm with one more run.
+    placeholders that are never read). Partitioning at `k - 2` instead of
+    `k - 1` is invisible on small data, because NumPy fully sorts short rows,
+    so `test_kneighbors_on_a_large_training_set_matches_a_full_sort` uses 300
+    training points.
 - Iterative solvers use the shared `gradient_descent` and
   `check_gradient_descent_params` in `mlfs.utils._optimize` (extracted from
   `LinearRegression` and `Ridge`); each estimator supplies only its gradient.
