@@ -20,12 +20,12 @@ enough to reuse.
 | Logistic regression (binary and multiclass) | `mlfs.linear_model.LogisticRegression` | Done |
 | k-nearest neighbors | `mlfs.neighbors.KNeighborsClassifier`, `KNeighborsRegressor` | Done |
 | k-means (k-means++ initialization) | `mlfs.cluster.KMeans` | Done |
-| Decision tree (CART) | `mlfs.tree` | Planned |
+| Decision tree (CART) | `mlfs.tree.DecisionTreeClassifier`, `DecisionTreeRegressor` | Done |
 | Gaussian Naive Bayes | `mlfs.naive_bayes.GaussianNB` | Done |
 | PCA | `mlfs.decomposition.PCA` | Done |
 
-Also available: metrics (`mean_squared_error`, `r2_score`, `accuracy_score`),
-input validation, and the estimator base classes. See
+Also available: `mlfs.model_selection.train_test_split` (with stratification),
+metrics (`mean_squared_error`, `r2_score`, `accuracy_score`), input validation, and the estimator base classes. See
 [docs/ROADMAP.md](docs/ROADMAP.md) for progress.
 
 ## Installation
@@ -82,6 +82,10 @@ k-means++ with random initialization.
 [`examples/pca.py`](examples/pca.py) projects correlated data to 2-D, finds how
 many components keep 95% of the variance and measures reconstruction error.
 
+[`examples/decision_tree.py`](examples/decision_tree.py) prints the rules a
+tree learns, fits a piecewise constant curve, shows overfitting as
+`max_depth` grows and ranks features by importance.
+
 ## Design
 
 Every estimator follows the same contract, defined in
@@ -131,7 +135,9 @@ src/mlfs/
 ├── linear_model/          # LinearRegression, Ridge, LogisticRegression
 ├── naive_bayes/           # GaussianNB
 ├── neighbors/             # KNeighborsClassifier, KNeighborsRegressor
+├── tree/                  # DecisionTreeClassifier, DecisionTreeRegressor
 ├── metrics/               # regression and classification metrics
+├── model_selection/       # train_test_split
 └── utils/
     ├── validation.py      # input validation shared by all estimators
     └── estimator_checks.py

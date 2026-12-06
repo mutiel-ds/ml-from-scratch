@@ -41,10 +41,10 @@ What the first session taught us, now reflected in `CLAUDE.md` and the
 | Multiclass logistic regression (softmax; `coef_` is `(1, n_features)` for two classes, `(n_classes, n_features)` otherwise) | `mlfs.linear_model` | `logistic-multiclass` | Done |
 | k-nearest neighbors (`KNeighborsClassifier`, `KNeighborsRegressor`) | `mlfs.neighbors` | `knn` | Done |
 | k-means (k-means++ init) | `mlfs.cluster` | `kmeans` | Done |
-| Decision tree (CART) | `mlfs.tree` | `decision-tree` | Planned |
+| Decision tree (CART) | `mlfs.tree` | `decision-tree` | Done |
 | Gaussian Naive Bayes | `mlfs.naive_bayes` | `naive-bayes` | Done |
 | PCA | `mlfs.decomposition` | `pca` | Done |
-| Train/test split | `mlfs.model_selection` | `train-test-split` | Planned |
+| Train/test split | `mlfs.model_selection` | `train-test-split` | Done |
 
 Notes:
 
