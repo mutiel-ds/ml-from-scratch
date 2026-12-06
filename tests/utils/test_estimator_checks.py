@@ -13,7 +13,12 @@ import pytest
 from mlfs._typing import ArrayLike, FloatArray, NDArray
 from mlfs.base import BaseClassifier, BaseEstimator, check_is_fitted
 from mlfs.utils.estimator_checks import check_estimator
-from mlfs.utils.validation import check_array, check_n_features, check_X_y
+from mlfs.utils.validation import (
+    check_array,
+    check_n_features,
+    check_X_y,
+    encode_labels,
+)
 from toy_estimators import (
     Centerer,
     MajorityClassifier,
@@ -54,6 +59,29 @@ class BincountClassifier(BaseClassifier):
         X_arr = check_array(X)
         check_n_features(X_arr, self.n_features_in_)
         return np.full(X_arr.shape[0], self.label_)
+
+
+class FrequencyClassifier(BaseClassifier):
+    """Predicts the training class frequencies, with ``classes_``."""
+
+    def fit(self, X: ArrayLike, y: ArrayLike) -> Self:
+        X_arr, y_arr = check_X_y(X, y, y_numeric=False)
+        self.n_features_in_ = X_arr.shape[1]
+        self.classes_, indices = encode_labels(y_arr)
+        self.prior_ = np.bincount(indices) / len(indices)
+        return self
+
+    def predict_proba(self, X: ArrayLike) -> FloatArray:
+        check_is_fitted(self)
+        X_arr = check_array(X)
+        check_n_features(X_arr, self.n_features_in_)
+        return np.tile(self.prior_, (X_arr.shape[0], 1))
+
+    def predict(self, X: ArrayLike) -> NDArray[Any]:
+        # predict_proba first, so an unfitted call raises NotFittedError.
+        proba = self.predict_proba(X)
+        result: NDArray[Any] = self.classes_[np.argmax(proba, axis=1)]
+        return result
 
 
 # --- Estimators that each break exactly one rule ------------------------------
@@ -180,6 +208,36 @@ class LabelsDisagreeWithPredict(SplitClusterer):
         return self
 
 
+class UnsortedClasses(FrequencyClassifier):
+    def fit(self, X: ArrayLike, y: ArrayLike) -> Self:
+        super().fit(X, y)
+        self.classes_ = self.classes_[::-1]
+        return self
+
+
+class PredictsClassIndices(FrequencyClassifier):
+    def predict(self, X: ArrayLike) -> NDArray[Any]:
+        return np.argmax(self.predict_proba(X), axis=1)
+
+
+class ProbaForTwoClasses(FrequencyClassifier):
+    def predict_proba(self, X: ArrayLike) -> FloatArray:
+        return super().predict_proba(X)[:, :2]
+
+
+class NegativeProba(FrequencyClassifier):
+    def predict_proba(self, X: ArrayLike) -> FloatArray:
+        proba = super().predict_proba(X)
+        proba[:, 0] -= 0.5
+        proba[:, 1] += 0.5
+        return proba
+
+
+class UnnormalizedProba(FrequencyClassifier):
+    def predict_proba(self, X: ArrayLike) -> FloatArray:
+        return 2 * super().predict_proba(X)
+
+
 # --- Tests --------------------------------------------------------------------
 
 
@@ -194,6 +252,7 @@ class LabelsDisagreeWithPredict(SplitClusterer):
         pytest.param(StoresEqualCopy(), id="equal-copy-of-hyperparameter"),
         pytest.param(CopiesListParam(weights=[1.0]), id="copied-list-hyperparameter"),
         pytest.param(BincountClassifier(), id="integer-label-classifier"),
+        pytest.param(FrequencyClassifier(), id="classifier-with-proba"),
     ],
 )
 def test_check_estimator_with_valid_estimator_passes(estimator: BaseEstimator) -> None:
@@ -285,6 +344,34 @@ def test_check_estimator_with_valid_estimator_passes(estimator: BaseEstimator) -
             id="list-sensitive",
         ),
         pytest.param(
+            UnsortedClasses(),
+            "check_classifier_multiclass: classes_ must be the sorted training "
+            "labels [1, 2, 4], got [4, 2, 1]",
+            id="unsorted-classes",
+        ),
+        pytest.param(
+            PredictsClassIndices(),
+            "check_classifier_multiclass: predict must return training labels "
+            "[1, 2, 4], got [0]",
+            id="predicts-class-indices",
+        ),
+        pytest.param(
+            ProbaForTwoClasses(),
+            "check_classifier_multiclass: predict_proba must return shape (30, 3) "
+            "for 3 classes, got (30, 2)",
+            id="proba-for-two-classes",
+        ),
+        pytest.param(
+            NegativeProba(),
+            "check_classifier_multiclass: predict_proba returned negative values",
+            id="negative-proba",
+        ),
+        pytest.param(
+            UnnormalizedProba(),
+            "check_classifier_multiclass: predict_proba rows must sum to 1",
+            id="unnormalized-proba",
+        ),
+        pytest.param(
             MissingLabels(),
             "check_clusterer_labels: fit must set labels_ to an array of shape (30,)",
             id="missing-labels",
@@ -353,3 +440,35 @@ def test_check_estimator_does_not_touch_the_given_instance_hyperparameters() -> 
         check_estimator(estimator)
 
     assert weights == []
+
+
+def test_check_estimator_skips_expected_failed_checks() -> None:
+    check_estimator(
+        PredictsClassIndices(),
+        expected_failed_checks={"check_classifier_multiclass": "known limitation"},
+    )
+
+
+def test_check_estimator_with_inapplicable_expected_failed_check_raises() -> None:
+    # The multiclass check only applies to classifiers.
+    with pytest.raises(
+        ValueError,
+        match=r"^expected_failed_checks names checks that do not apply to "
+        r"MeanRegressor: \['check_classifier_multiclass'\]\. Valid names are: ",
+    ):
+        check_estimator(
+            MeanRegressor(),
+            expected_failed_checks={"check_classifier_multiclass": "reason"},
+        )
+
+
+def test_check_estimator_with_empty_reason_raises() -> None:
+    with pytest.raises(
+        ValueError,
+        match=r"^expected_failed_checks\['check_classifier_multiclass'\] needs a "
+        r"reason\.$",
+    ):
+        check_estimator(
+            FrequencyClassifier(),
+            expected_failed_checks={"check_classifier_multiclass": ""},
+        )

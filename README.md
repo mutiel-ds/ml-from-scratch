@@ -25,7 +25,8 @@ enough to reuse.
 | PCA | `mlfs.decomposition.PCA` | Done |
 
 Also available: `mlfs.model_selection.train_test_split` (with stratification),
-metrics (`mean_squared_error`, `r2_score`, `accuracy_score`), input validation, and the estimator base classes. See
+metrics (`mean_squared_error`, `r2_score`, `accuracy_score`, `log_loss`), input
+validation, and the estimator base classes with `clone`. See
 [docs/ROADMAP.md](docs/ROADMAP.md) for progress.
 
 ## Installation
@@ -128,7 +129,7 @@ module pattern and lists every surviving mutant in the run summary.
 
 ```
 src/mlfs/
-├── base.py                # estimator base classes and check_is_fitted
+├── base.py                # estimator base classes, clone, check_is_fitted
 ├── exceptions.py          # NotFittedError, ConvergenceWarning
 ├── cluster/               # KMeans
 ├── decomposition/         # PCA

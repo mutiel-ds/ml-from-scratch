@@ -13,7 +13,7 @@ estimators written in other projects that build on mlfs.
 """
 
 import copy
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any, TypeAlias
 
 import numpy as np
@@ -25,6 +25,7 @@ from mlfs.base import (
     BaseEstimator,
     BaseRegressor,
     BaseTransformer,
+    clone,
 )
 from mlfs.exceptions import NotFittedError
 
@@ -32,6 +33,10 @@ __all__ = ["check_estimator"]
 
 _N_SAMPLES = 30
 _N_FEATURES = 3
+# Three classes, not 0..2, so that a classifier which returns its internal
+# class indices instead of the labels is caught. Integers, because some
+# classifiers only accept integer labels.
+_MULTICLASS_LABELS = np.array([1, 2, 4])
 
 Supported: TypeAlias = BaseRegressor | BaseClassifier | BaseTransformer | BaseClusterer
 """Estimator kinds that ``check_estimator`` knows how to exercise."""
@@ -39,7 +44,10 @@ Supported: TypeAlias = BaseRegressor | BaseClassifier | BaseTransformer | BaseCl
 Check = Callable[[Supported], None]
 
 
-def check_estimator(estimator: BaseEstimator) -> None:
+def check_estimator(
+    estimator: BaseEstimator,
+    expected_failed_checks: Mapping[str, str] | None = None,
+) -> None:
     """Run every applicable contract check on an unfitted estimator.
 
     Parameters
@@ -47,6 +55,11 @@ def check_estimator(estimator: BaseEstimator) -> None:
     estimator : BaseEstimator
         An unfitted instance of a regressor, classifier, transformer or
         clusterer.
+    expected_failed_checks : mapping of str to str, default=None
+        Checks to skip, by function name, each mapped to the reason why the
+        estimator cannot pass it (for example, class priors given for two
+        classes cannot fit the three-class check). As in scikit-learn, the
+        reason is required so that every exception is documented.
 
     Raises
     ------
@@ -55,6 +68,9 @@ def check_estimator(estimator: BaseEstimator) -> None:
     TypeError
         If the estimator is not a regressor, classifier, transformer or
         clusterer.
+    ValueError
+        If ``expected_failed_checks`` names a check that does not apply to
+        this estimator, or gives an empty reason.
     """
     if not isinstance(estimator, Supported):
         raise TypeError(
@@ -62,9 +78,25 @@ def check_estimator(estimator: BaseEstimator) -> None:
             "BaseClassifier, BaseTransformer or BaseClusterer."
         )
     checks = _CHECKS
+    if isinstance(estimator, BaseClassifier):
+        checks += (check_classifier_multiclass,)
     if isinstance(estimator, BaseClusterer):
         checks += (check_clusterer_labels,)
+    skipped = dict(expected_failed_checks or {})
+    names = {check.__name__ for check in checks}
+    unknown = sorted(set(skipped) - names)
+    if unknown:
+        raise ValueError(
+            f"expected_failed_checks names checks that do not apply to "
+            f"{type(estimator).__name__}: {unknown}. Valid names are: "
+            f"{sorted(names)}."
+        )
+    for name, reason in skipped.items():
+        if not reason:
+            raise ValueError(f"expected_failed_checks[{name!r}] needs a reason.")
     for check in checks:
+        if check.__name__ in skipped:
+            continue
         try:
             check(_fresh(estimator))
         except AssertionError as exc:
@@ -80,10 +112,10 @@ def check_estimator(estimator: BaseEstimator) -> None:
 
 def _fresh(estimator: Supported) -> Supported:
     """Return an unfitted copy with a fixed seed, if it has one."""
-    clone = type(estimator)(**copy.deepcopy(estimator.get_params()))
-    if "random_state" in clone.get_params():
-        clone.set_params(random_state=0)
-    return clone
+    fresh = clone(estimator)
+    if "random_state" in fresh.get_params():
+        fresh.set_params(random_state=0)
+    return fresh
 
 
 def _make_data(estimator: Supported) -> tuple[FloatArray, NDArray[Any]]:
@@ -94,6 +126,18 @@ def _make_data(estimator: Supported) -> tuple[FloatArray, NDArray[Any]]:
         y: NDArray[Any] = (X[:, 0] + 0.5 * X[:, 1] > 0).astype(np.int64)
     else:
         y = X @ np.array([1.5, -2.0, 0.5]) + 0.1 * rng.normal(size=_N_SAMPLES)
+    return X, y
+
+
+def _make_multiclass_data() -> tuple[FloatArray, NDArray[np.int64]]:
+    """Return three well-separated blobs of 10 samples, one per label."""
+    rng = np.random.default_rng(0)
+    # Overlapping a little, so that no linear model's weights grow without bound.
+    centers = np.array([[0.0, 0.0, 0.0], [3.0, 0.0, 0.0], [0.0, 3.0, 0.0]])
+    X = np.repeat(centers, _N_SAMPLES // 3, axis=0) + rng.normal(
+        size=(_N_SAMPLES, _N_FEATURES)
+    )
+    y = np.repeat(_MULTICLASS_LABELS, _N_SAMPLES // 3)
     return X, y
 
 
@@ -234,6 +278,37 @@ def check_clusterer_labels(estimator: Supported) -> None:
     assert np.array_equal(predicted, labels), (
         "predict on the training data must reproduce labels_"
     )
+
+
+def check_classifier_multiclass(estimator: Supported) -> None:
+    """Check that a classifier handles three classes, not only two.
+
+    ``classes_`` (if present) must list the sorted labels, ``predict`` must
+    return labels seen in training, and ``predict_proba`` (if present) must
+    return one probability per class that sums to 1 for every sample.
+    """
+    X, y = _make_multiclass_data()
+    _fit(estimator, X, y)
+    labels = _MULTICLASS_LABELS.tolist()
+    if hasattr(estimator, "classes_"):
+        classes = np.asarray(estimator.classes_)
+        assert np.array_equal(classes, _MULTICLASS_LABELS), (
+            f"classes_ must be the sorted training labels {labels}, got "
+            f"{classes.tolist()}"
+        )
+    predicted = _output(estimator, X)
+    assert np.isin(predicted, _MULTICLASS_LABELS).all(), (
+        f"predict must return training labels {labels}, got "
+        f"{np.unique(predicted).tolist()}"
+    )
+    if hasattr(estimator, "predict_proba"):
+        proba = np.asarray(estimator.predict_proba(X))
+        assert proba.shape == (_N_SAMPLES, 3), (
+            f"predict_proba must return shape ({_N_SAMPLES}, 3) for 3 classes, "
+            f"got {proba.shape}"
+        )
+        assert np.all(proba >= 0), "predict_proba returned negative values"
+        assert np.allclose(proba.sum(axis=1), 1.0), "predict_proba rows must sum to 1"
 
 
 # Order matters: determinism is checked before list support, because the list

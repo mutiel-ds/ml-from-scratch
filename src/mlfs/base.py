@@ -11,9 +11,10 @@ Conventions (the same as scikit-learn's, so the API feels familiar):
   marks an estimator as fitted.
 """
 
+import copy
 import inspect
 from abc import ABC, abstractmethod
-from typing import Any, Self
+from typing import Any, Self, TypeVar
 
 import numpy as np
 
@@ -28,6 +29,7 @@ __all__ = [
     "BaseRegressor",
     "BaseTransformer",
     "check_is_fitted",
+    "clone",
 ]
 
 
@@ -218,6 +220,45 @@ class BaseClusterer(BaseEstimator, ABC):
             The fitted ``labels_``.
         """
         return self.fit(X, y).labels_
+
+
+EstimatorT = TypeVar("EstimatorT", bound="BaseEstimator")
+
+
+def clone(estimator: EstimatorT) -> EstimatorT:
+    """Return an unfitted copy of ``estimator`` with the same hyperparameters.
+
+    Hyperparameters are deep-copied, so the copy shares no mutable state with
+    the original. A hyperparameter that is itself an estimator (as in a
+    meta-estimator wrapping a base model) is cloned recursively, so the copy
+    never carries over anything that the original learned.
+
+    Parameters
+    ----------
+    estimator : BaseEstimator
+        The estimator to copy. It may be fitted or not; it is not modified.
+
+    Returns
+    -------
+    estimator : BaseEstimator
+        A new, unfitted instance of the same class.
+
+    Examples
+    --------
+    >>> from mlfs.base import clone
+    >>> from mlfs.linear_model import Ridge
+    >>> model = Ridge(alpha=2.0).fit([[0.0], [1.0]], [0.0, 1.0])
+    >>> fresh = clone(model)
+    >>> fresh.alpha
+    2.0
+    >>> hasattr(fresh, "coef_")
+    False
+    """
+    params = {
+        name: clone(value) if isinstance(value, BaseEstimator) else copy.deepcopy(value)
+        for name, value in estimator.get_params().items()
+    }
+    return type(estimator)(**params)
 
 
 def check_is_fitted(estimator: BaseEstimator) -> None:

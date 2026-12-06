@@ -54,7 +54,10 @@ estimator. The rules:
 1. Subclass `BaseRegressor`, `BaseClassifier`, `BaseTransformer` or
    `BaseClusterer` from `mlfs.base`. A clusterer stores the training
    assignments in `labels_` (integer array), and `predict` on the training
-   data must reproduce them; `fit_predict` is inherited.
+   data must reproduce them; `fit_predict` is inherited. A classifier must
+   work with any number of classes (`check_estimator` also fits it on three).
+   A meta-estimator that takes another estimator as a hyperparameter copies
+   it with `clone` from `mlfs.base` before fitting, never fits the given one.
 2. `__init__` takes every hyperparameter as an explicit keyword argument with a
    default (no `*args`/`**kwargs`) and stores each one **unchanged** under the
    same name. No validation or computation in `__init__`.
@@ -111,7 +114,9 @@ mutation testing. In short, each algorithm's test module must include:
 
 1. **Contract:** `check_estimator(Estimator())` from
    `mlfs.utils.estimator_checks`, plus one call per important hyperparameter
-   combination.
+   combination. A combination that cannot pass a check by design (for example
+   class priors given for two classes) skips it with
+   `expected_failed_checks={"check_name": "reason"}`, as in scikit-learn.
 2. **Correctness against scikit-learn:** compare fitted attributes and
    predictions with the scikit-learn equivalent using `np.testing.assert_allclose`.
    scikit-learn is a dev-only dependency: it may be imported in tests, and in

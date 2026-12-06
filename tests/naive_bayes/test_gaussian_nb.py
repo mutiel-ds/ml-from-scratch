@@ -19,21 +19,29 @@ from mlfs.utils.estimator_checks import check_estimator
 
 # --- Contract ---------------------------------------------------------------
 
-# check_estimator generates two classes, so explicit priors have length 2.
-
 
 @pytest.mark.parametrize(
     "estimator",
     [
         GaussianNB(),
-        GaussianNB(priors=[0.3, 0.7]),
         GaussianNB(var_smoothing=1e-3),
         GaussianNB(var_smoothing=0.0),
     ],
-    ids=["defaults", "priors", "large-smoothing", "no-smoothing"],
+    ids=["defaults", "large-smoothing", "no-smoothing"],
 )
 def test_gaussian_nb_satisfies_estimator_contract(estimator: GaussianNB) -> None:
     check_estimator(estimator)
+
+
+def test_gaussian_nb_with_priors_satisfies_estimator_contract() -> None:
+    # Most checks use two classes, so the explicit priors have length 2; the
+    # three-class check cannot accept them.
+    check_estimator(
+        GaussianNB(priors=[0.3, 0.7]),
+        expected_failed_checks={
+            "check_classifier_multiclass": "priors are given for two classes"
+        },
+    )
 
 
 # --- Known answers ----------------------------------------------------------

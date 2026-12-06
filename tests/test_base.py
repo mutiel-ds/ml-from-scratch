@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from mlfs._typing import ArrayLike
-from mlfs.base import BaseEstimator, BaseRegressor, check_is_fitted
+from mlfs.base import BaseEstimator, BaseRegressor, check_is_fitted, clone
 from mlfs.exceptions import NotFittedError
 from toy_estimators import Centerer, MajorityClassifier, MeanRegressor, SplitClusterer
 
@@ -48,6 +48,16 @@ class UsesArgs(BaseEstimator):
 class UsesKwargs(BaseEstimator):
     def __init__(self, **kwargs: Any) -> None:
         pass
+
+
+class Wrapper(BaseEstimator):
+    """A meta-estimator: one hyperparameter is itself an estimator."""
+
+    def __init__(
+        self, estimator: MeanRegressor | None = None, weights: list[float] | None = None
+    ) -> None:
+        self.estimator = estimator
+        self.weights = weights
 
 
 # --- get_params ---------------------------------------------------------------
@@ -272,3 +282,39 @@ def test_not_fitted_error_is_both_value_error_and_attribute_error() -> None:
 
     assert isinstance(error, ValueError)
     assert isinstance(error, AttributeError)
+
+
+# --- clone --------------------------------------------------------------------
+
+
+def test_clone_returns_an_unfitted_copy_with_the_same_hyperparameters() -> None:
+    original = MeanRegressor(offset=2.5).fit([[1.0], [2.0]], [1.0, 3.0])
+
+    copied = clone(original)
+
+    assert type(copied) is MeanRegressor
+    assert copied is not original
+    assert copied.offset == 2.5
+    assert not hasattr(copied, "mean_")
+    assert hasattr(original, "mean_")
+
+
+def test_clone_deep_copies_mutable_hyperparameters() -> None:
+    weights = [1.0, 2.0]
+
+    copied = clone(Wrapper(weights=weights))
+
+    assert copied.weights == [1.0, 2.0]
+    assert copied.weights is not weights
+
+
+def test_clone_clones_nested_estimators_without_their_fitted_state() -> None:
+    inner = MeanRegressor(offset=1.0).fit([[1.0], [2.0]], [1.0, 3.0])
+
+    copied = clone(Wrapper(estimator=inner))
+
+    assert isinstance(copied.estimator, MeanRegressor)
+    assert copied.estimator is not inner
+    assert copied.estimator.offset == 1.0
+    assert not hasattr(copied.estimator, "mean_")
+    assert hasattr(inner, "mean_")

@@ -101,12 +101,13 @@ estimator.
 
 | Item | Module | Status |
 |---|---|---|
-| `log_loss` metric (the loss value that second-order and quasi-Newton solvers need) | `mlfs.metrics` | Planned |
+| `log_loss` metric (the loss value that second-order and quasi-Newton solvers need) | `mlfs.metrics` | Done |
 | Newton's method (IRLS) and/or L-BFGS as shared solvers, offered through a `solver` hyperparameter | `mlfs.utils._optimize` | Planned |
 | Mini-batch stochastic gradient descent with `random_state` | `mlfs.utils._optimize` | Planned |
-| Standardization transformer (`StandardScaler`) | `mlfs.preprocessing` | Planned |
+| Standardization transformer (`StandardScaler`) | `mlfs.preprocessing` | In progress (`standard-scaler`) |
 | One-vs-rest wrapper for any binary classifier | `mlfs.multiclass` | Planned |
-| `check_estimator` also checks classifiers on three or more classes (today it generates two-class labels only) | `mlfs.utils.estimator_checks` | Planned |
+| `check_estimator` also checks classifiers on three classes (`check_classifier_multiclass`), with `expected_failed_checks` for combinations that cannot pass by design | `mlfs.utils.estimator_checks` | Done |
+| `clone` for meta-estimators (copies hyperparameters, clones nested estimators unfitted) | `mlfs.base` | Done |
 
 Why later: plain gradient descent is 25 to 250 times slower than
 scikit-learn's L-BFGS in `examples/logistic_regression.py`, but a faster

@@ -5,6 +5,7 @@ mathematical properties (Hypothesis), or from scikit-learn as an independent
 reference.
 """
 
+import re
 from collections.abc import Callable
 
 import numpy as np
@@ -15,7 +16,7 @@ from hypothesis.extra import numpy as hnp
 from sklearn import metrics as sk_metrics
 
 from mlfs._typing import ArrayLike, FloatArray, NDArray
-from mlfs.metrics import accuracy_score, mean_squared_error, r2_score
+from mlfs.metrics import accuracy_score, log_loss, mean_squared_error, r2_score
 
 # Bounded so that squaring and summing never overflows.
 finite_floats = st.floats(
@@ -390,3 +391,223 @@ def test_accuracy_score_with_empty_input_raises_value_error() -> None:
         ValueError, match=r"^y_true contains 0 samples; at least 1 is required\.$"
     ):
         accuracy_score([], [])
+
+
+# --- log_loss: known answers --------------------------------------------------
+
+
+def test_log_loss_with_uniform_probabilities_is_log_of_class_count() -> None:
+    y_proba = np.full((3, 3), 1 / 3)
+
+    result = log_loss([0, 1, 2], y_proba)
+
+    # Every sample gives its true class 1/3: -log(1/3) = log(3).
+    assert result == pytest.approx(np.log(3), rel=1e-12)
+
+
+def test_log_loss_averages_the_log_probability_of_each_true_class() -> None:
+    y_proba = [[0.8, 0.2], [0.4, 0.6], [0.1, 0.9]]
+
+    result = log_loss([0, 1, 0], y_proba)
+
+    # The true classes get 0.8, 0.6 and 0.1.
+    expected = -(np.log(0.8) + np.log(0.6) + np.log(0.1)) / 3
+    assert result == pytest.approx(expected, rel=1e-12)
+
+
+def test_log_loss_with_1d_probabilities_uses_them_for_the_larger_label() -> None:
+    # 0.9 is the probability of "dog", the larger of the two labels.
+    result = log_loss(["dog", "cat"], [0.9, 0.3])
+
+    expected = -(np.log(0.9) + np.log(0.7)) / 2
+    assert result == pytest.approx(expected, rel=1e-12)
+
+
+def test_log_loss_orders_columns_by_sorted_label() -> None:
+    y_proba = [[0.7, 0.2, 0.1], [0.1, 0.1, 0.8]]
+
+    result = log_loss([10, 30], y_proba, labels=[30, 20, 10])
+
+    expected = -(np.log(0.7) + np.log(0.8)) / 2
+    assert result == pytest.approx(expected, rel=1e-12)
+
+
+def test_log_loss_with_labels_allows_classes_missing_from_y_true() -> None:
+    y_proba = [[0.2, 0.5, 0.3], [0.1, 0.6, 0.3]]
+
+    result = log_loss([1, 1], y_proba, labels=[2, 0, 1])
+
+    # labels are sorted to [0, 1, 2], so label 1 is the middle column.
+    expected = -(np.log(0.5) + np.log(0.6)) / 2
+    assert result == pytest.approx(expected, rel=1e-12)
+
+
+def test_log_loss_clips_a_zero_probability_to_a_finite_loss() -> None:
+    result = log_loss([0, 1], [[1.0, 0.0], [1.0, 0.0]])
+
+    eps = np.finfo(np.float64).eps
+    # The first sample is clipped to 1 - eps, the second to eps.
+    expected = -(np.log(1 - eps) + np.log(eps)) / 2
+    assert result == pytest.approx(expected, rel=1e-12)
+
+
+def test_log_loss_accepts_rows_off_by_rounding_noise() -> None:
+    y_proba = [[0.3, 0.7 + 1e-10]]
+
+    result = log_loss([1], y_proba, labels=[0, 1])
+
+    assert result == pytest.approx(-np.log(0.7 + 1e-10), rel=1e-12)
+
+
+# --- log_loss: reference and properties ---------------------------------------
+
+
+probability_rows = st.integers(min_value=1, max_value=20).flatmap(
+    lambda n: st.tuples(
+        hnp.arrays(np.int64, n, elements=st.integers(0, 2)),
+        hnp.arrays(
+            np.float64, (n, 3), elements=st.floats(min_value=1e-3, max_value=1.0)
+        ),
+    )
+)
+
+
+@pytest.mark.parametrize("n_classes", [2, 3, 5])
+def test_log_loss_matches_sklearn(n_classes: int) -> None:
+    rng = np.random.default_rng(n_classes)
+    y_true = rng.integers(0, n_classes, size=40)
+    y_proba = rng.dirichlet(np.ones(n_classes), size=40)
+
+    result = log_loss(y_true, y_proba, labels=np.arange(n_classes))
+
+    expected = sk_metrics.log_loss(y_true, y_proba, labels=np.arange(n_classes))
+    assert result == pytest.approx(expected, rel=1e-12)
+
+
+def test_log_loss_with_1d_probabilities_matches_sklearn() -> None:
+    rng = np.random.default_rng(0)
+    y_true = rng.integers(0, 2, size=40)
+    y_proba = rng.uniform(size=40)
+
+    result = log_loss(y_true, y_proba)
+
+    assert result == pytest.approx(sk_metrics.log_loss(y_true, y_proba), rel=1e-12)
+
+
+@given(probability_rows)
+def test_log_loss_is_non_negative_and_matches_sklearn(
+    pair: tuple[NDArray[np.int64], FloatArray],
+) -> None:
+    y_true, weights = pair
+    y_proba = weights / weights.sum(axis=1, keepdims=True)
+
+    result = log_loss(y_true, y_proba, labels=[0, 1, 2])
+
+    assert result >= 0.0
+    expected = sk_metrics.log_loss(y_true, y_proba, labels=[0, 1, 2])
+    assert result == pytest.approx(expected, rel=1e-9)
+
+
+def test_log_loss_does_not_modify_its_inputs() -> None:
+    y_true = np.array([0, 1])
+    y_proba = np.array([[1.0, 0.0], [0.5, 0.5]])
+
+    log_loss(y_true, y_proba)
+
+    np.testing.assert_array_equal(y_true, [0, 1])
+    np.testing.assert_array_equal(y_proba, [[1.0, 0.0], [0.5, 0.5]])
+
+
+# --- log_loss: invalid input --------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("y_true", "y_proba", "labels", "message"),
+    [
+        pytest.param(
+            [[0], [1]],
+            [[0.5, 0.5], [0.5, 0.5]],
+            None,
+            r"y_true must be 1D, got shape (2, 1).",
+            id="2d-y-true",
+        ),
+        pytest.param(
+            [],
+            [],
+            None,
+            "y_true contains 0 samples; at least 1 is required.",
+            id="empty",
+        ),
+        pytest.param(
+            [0, np.nan],
+            [[0.5, 0.5], [0.5, 0.5]],
+            None,
+            "y contains NaN or infinite values.",
+            id="nan-label",
+        ),
+        pytest.param(
+            [1, 1],
+            [[0.5, 0.5], [0.5, 0.5]],
+            None,
+            "log_loss needs at least 2 classes, got [1]. Pass every class with "
+            "the labels argument.",
+            id="single-class",
+        ),
+        pytest.param(
+            [0, 3],
+            [[0.5, 0.5], [0.5, 0.5]],
+            [0, 1],
+            "y_true contains labels not in labels: [3].",
+            id="label-not-in-labels",
+        ),
+        pytest.param(
+            [0, 1, 2],
+            [0.5, 0.5, 0.5],
+            None,
+            "A 1D y_proba is only allowed for 2 classes, got 3.",
+            id="1d-proba-for-three-classes",
+        ),
+        pytest.param(
+            [0, 1],
+            [[0.2, 0.3, 0.5], [0.2, 0.3, 0.5]],
+            None,
+            "y_proba must have shape (2, 2), one row per sample and one column "
+            "per class, got (2, 3).",
+            id="too-many-columns",
+        ),
+        pytest.param(
+            [0, 1],
+            [[0.5, 0.5]],
+            None,
+            "y_proba must have shape (2, 2), one row per sample and one column "
+            "per class, got (1, 2).",
+            id="too-few-rows",
+        ),
+        pytest.param(
+            [0, 1],
+            [[1.5, -0.5], [0.5, 0.5]],
+            None,
+            "y_proba values must lie in [0, 1].",
+            id="outside-unit-interval",
+        ),
+        pytest.param(
+            [0, 1],
+            [[0.5, 0.4], [0.5, 0.5]],
+            None,
+            "The rows of y_proba must sum to 1.",
+            id="rows-do-not-sum-to-one",
+        ),
+        pytest.param(
+            [0, 1],
+            [[np.nan, 0.5], [0.5, 0.5]],
+            None,
+            "Input contains NaN or infinite values.",
+            id="nan-probability",
+        ),
+    ],
+)
+def test_log_loss_with_invalid_input_raises_value_error(
+    y_true: ArrayLike, y_proba: ArrayLike, labels: ArrayLike | None, message: str
+) -> None:
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+        log_loss(y_true, y_proba, labels=labels)
