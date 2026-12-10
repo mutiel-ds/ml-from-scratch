@@ -1,12 +1,14 @@
 """Tests for mlfs.linear_model.LogisticRegression."""
 
 import sys
+from collections.abc import Callable
 
 import numpy as np
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from hypothesis.extra import numpy as hnp
+from scipy.optimize import approx_fprime
 from sklearn.linear_model import LogisticRegression as SklearnLogisticRegression
 
 from mlfs._typing import FloatArray
@@ -14,30 +16,46 @@ from mlfs.exceptions import ConvergenceWarning, NotFittedError
 from mlfs.linear_model import LogisticRegression
 from mlfs.linear_model._logistic_regression import (
     _gradient,
+    _loss_and_gradient,
     _sigmoid,
     _softmax,
     _softmax_gradient,
+    _softmax_loss_and_gradient,
 )
+from mlfs.metrics import log_loss
 from mlfs.utils._optimize import gradient_descent
 from mlfs.utils.estimator_checks import check_estimator
 
 # --- Contract ---------------------------------------------------------------
 
-# check_estimator's data is linearly separable, and pytest turns a
-# ConvergenceWarning into an error. So every combination keeps alpha > 0 and
-# gets enough iterations: with the default settings this data needs about
-# 1400 steps, more than the default max_iter=1000.
+# check_estimator fits both two and three classes. Its two-class data is
+# linearly separable, and pytest turns a ConvergenceWarning into an error. So
+# every combination keeps alpha > 0, and gradient descent gets enough
+# iterations: this data needs about 1400 steps, more than max_iter=1000.
 
 
 @pytest.mark.parametrize(
     "estimator",
     [
-        LogisticRegression(max_iter=10_000),
-        LogisticRegression(fit_intercept=False, max_iter=10_000),
+        LogisticRegression(),
+        LogisticRegression(fit_intercept=False),
         LogisticRegression(alpha=10.0),
-        LogisticRegression(learning_rate=0.5),
+        LogisticRegression(solver="gradient_descent", max_iter=10_000),
+        LogisticRegression(
+            solver="gradient_descent", fit_intercept=False, max_iter=10_000
+        ),
+        LogisticRegression(solver="gradient_descent", alpha=10.0),
+        LogisticRegression(solver="gradient_descent", learning_rate=0.5),
     ],
-    ids=["more-iterations", "no-intercept", "strong-penalty", "large-learning-rate"],
+    ids=[
+        "lbfgs",
+        "lbfgs-no-intercept",
+        "lbfgs-strong-penalty",
+        "gd",
+        "gd-no-intercept",
+        "gd-strong-penalty",
+        "gd-large-learning-rate",
+    ],
 )
 def test_logistic_regression_satisfies_estimator_contract(
     estimator: LogisticRegression,
@@ -45,8 +63,8 @@ def test_logistic_regression_satisfies_estimator_contract(
     check_estimator(estimator)
 
 
-# check_estimator only generates two classes, so the parts of the contract that
-# depend on the number of classes are repeated here on three-class data.
+# Parts of the contract that depend on the number of classes are also checked
+# here with string labels and both settings of fit_intercept.
 
 
 def _three_class_data() -> tuple[np.ndarray, np.ndarray]:
@@ -67,7 +85,7 @@ def test_multiclass_fit_returns_self_without_modifying_inputs_or_params(
 ) -> None:
     X, y = _three_class_data()
     X_before, y_before = X.copy(), y.copy()
-    model = LogisticRegression(fit_intercept=fit_intercept, max_iter=10_000)
+    model = LogisticRegression(fit_intercept=fit_intercept)
     params_before = model.get_params()
 
     returned = model.fit(X, y)
@@ -81,8 +99,8 @@ def test_multiclass_fit_returns_self_without_modifying_inputs_or_params(
 def test_multiclass_fit_on_lists_gives_the_same_model_as_on_arrays() -> None:
     X, y = _three_class_data()
 
-    from_arrays = LogisticRegression(max_iter=10_000).fit(X, y)
-    from_lists = LogisticRegression(max_iter=10_000).fit(X.tolist(), y.tolist())
+    from_arrays = LogisticRegression().fit(X, y)
+    from_lists = LogisticRegression().fit(X.tolist(), y.tolist())
 
     np.testing.assert_array_equal(from_lists.coef_, from_arrays.coef_)
     np.testing.assert_array_equal(from_lists.intercept_, from_arrays.intercept_)
@@ -318,6 +336,114 @@ def test_softmax_gradient_with_two_classes_matches_binary_with_half_alpha() -> N
     np.testing.assert_allclose(gradient, np.concatenate([-expected, expected]))
 
 
+# --- Losses -----------------------------------------------------------------
+
+
+def test_loss_is_the_log_loss_plus_the_penalty_on_the_weight_only() -> None:
+    X = np.array([[2.0], [0.0]])
+    y = np.array([1.0, 0.0])
+    params = np.array([np.log(3.0), -np.log(3.0)])  # w, b
+
+    loss, _ = _loss_and_gradient(params, X, y, alpha=2.0, fit_intercept=True)
+
+    # The scores are [ln 3, -ln 3], so P(y = 1) = [3/4, 1/4]. The penalty is
+    # alpha / (2n) * w^2 = 2 / 4 * (ln 3)^2.
+    expected = log_loss([1, 0], [0.75, 0.25]) + np.log(3.0) ** 2 / 2
+    np.testing.assert_allclose(loss, expected)
+
+
+def test_softmax_loss_is_the_log_loss_plus_the_penalty_on_the_weights_only() -> None:
+    params = np.array([0.0, 5.0, np.log(2.0), 5.0, np.log(3.0), 5.0])  # w, b
+    Y = np.array([[0.0, 1.0, 0.0]])
+
+    loss, _ = _softmax_loss_and_gradient(
+        params, np.array([[1.0]]), Y, alpha=2.0, fit_intercept=True
+    )
+
+    # Equal intercepts cancel, so P = [1/6, 2/6, 3/6]. With n = 1 and alpha = 2
+    # the penalty is the plain sum of the squared weights.
+    proba = [[1 / 6, 2 / 6, 3 / 6]]
+    penalty = np.log(2.0) ** 2 + np.log(3.0) ** 2
+    expected = log_loss([1], proba, labels=[0, 1, 2]) + penalty
+    np.testing.assert_allclose(loss, expected)
+
+
+@pytest.mark.parametrize(
+    ("y", "expected"),
+    [([0.0, 1.0], 1000.0), ([1.0, 0.0], 0.0)],
+    ids=["confidently-wrong", "confidently-right"],
+)
+def test_loss_at_extreme_scores_is_finite(y: list[float], expected: float) -> None:
+    X = np.array([[1000.0], [-1000.0]])
+
+    loss, _ = _loss_and_gradient(
+        np.array([1.0]), X, np.array(y), alpha=0.0, fit_intercept=False
+    )
+
+    # log(1 + e^1000) = 1000 and log(1 + e^-1000) = 0 in float64.
+    np.testing.assert_allclose(loss, expected)
+
+
+def test_loss_of_a_confident_correct_prediction_keeps_its_precision() -> None:
+    loss, _ = _loss_and_gradient(
+        np.array([40.0]),
+        np.array([[1.0]]),
+        np.array([1.0]),
+        alpha=0.0,
+        fit_intercept=False,
+    )
+
+    # log(1 + e^-40) = e^-40 to float64 precision. Computing it as
+    # log(1 + e^40) - 40 would give exactly 0.
+    np.testing.assert_allclose(loss, np.exp(-40.0))
+
+
+@pytest.mark.parametrize(
+    ("true_class", "expected"),
+    [(0, 0.0), (2, 2000.0)],
+    ids=["confidently-right", "confidently-wrong"],
+)
+def test_softmax_loss_at_extreme_scores_is_finite(
+    true_class: int, expected: float
+) -> None:
+    params = np.array([1000.0, 0.0, -1000.0])  # one weight per class
+    Y = np.eye(3)[[true_class]]
+
+    loss, _ = _softmax_loss_and_gradient(
+        params, np.array([[1.0]]), Y, alpha=0.0, fit_intercept=False
+    )
+
+    # The loss is the gap between the largest score and the true one.
+    np.testing.assert_allclose(loss, expected, atol=1e-300)
+
+
+@pytest.mark.parametrize("fit_intercept", [True, False], ids=["intercept", "no-int"])
+@pytest.mark.parametrize(
+    ("function", "targets"),
+    [
+        (_loss_and_gradient, np.array([0.0, 1.0, 1.0, 0.0, 1.0])),
+        (_softmax_loss_and_gradient, np.eye(3)[[0, 1, 2, 2, 0]]),
+    ],
+    ids=["binary", "softmax"],
+)
+def test_gradient_matches_finite_differences_of_the_loss(
+    function: Callable[..., tuple[float, FloatArray]],
+    targets: FloatArray,
+    fit_intercept: bool,
+) -> None:
+    rng = np.random.default_rng(6)
+    X = rng.normal(size=(5, 2))
+    n_rows = 1 if targets.ndim == 1 else targets.shape[1]
+    params = rng.normal(size=n_rows * (2 + fit_intercept))
+    kwargs = {"alpha": 0.7, "fit_intercept": fit_intercept}
+
+    _, gradient = function(params, X, targets, **kwargs)
+    numeric = approx_fprime(params, lambda t: function(t, X, targets, **kwargs)[0])
+
+    # Forward differences with a step of about 1.5e-8 are good to about 1e-7.
+    np.testing.assert_allclose(gradient, numeric, rtol=0, atol=1e-6)
+
+
 # --- Label encoding ---------------------------------------------------------
 
 
@@ -351,7 +477,9 @@ def test_fit_with_identical_samples_and_balanced_labels_keeps_zero_parameters() 
 def test_fit_one_step_moves_parameters_along_negative_gradient() -> None:
     X = [[1.0], [-1.0]]
     y = [1, 0]
-    model = LogisticRegression(alpha=0.0, learning_rate=0.1, max_iter=1)
+    model = LogisticRegression(
+        alpha=0.0, solver="gradient_descent", learning_rate=0.1, max_iter=1
+    )
 
     with pytest.warns(ConvergenceWarning, match="did not converge"):
         model.fit(X, y)
@@ -359,6 +487,20 @@ def test_fit_one_step_moves_parameters_along_negative_gradient() -> None:
     # Gradient at 0 is [-0.5, 0] (see the gradient tests), so one step of
     # size 0.1 gives [0 - 0.1*(-0.5), 0 - 0.1*0] = [0.05, 0].
     np.testing.assert_allclose(model.coef_, [[0.05]])
+    np.testing.assert_allclose(model.intercept_, [0.0], atol=1e-12)
+    assert model.n_iter_ == 1
+
+
+def test_fit_one_lbfgs_iteration_takes_a_unit_step_down_the_gradient() -> None:
+    model = LogisticRegression(alpha=0.0, max_iter=1)
+
+    with pytest.warns(ConvergenceWarning, match=r"^L-BFGS did not converge"):
+        model.fit([[1.0], [-1.0]], [1, 0])
+
+    # With no history the direction is minus the gradient, [0.5, 0], and its
+    # norm is below 1, so the first trial step has length 1. It already
+    # satisfies the Wolfe conditions: w = 0.5.
+    np.testing.assert_allclose(model.coef_, [[0.5]])
     np.testing.assert_allclose(model.intercept_, [0.0], atol=1e-12)
     assert model.n_iter_ == 1
 
@@ -410,7 +552,9 @@ def test_fit_with_identical_samples_of_three_classes_predicts_one_third_each() -
 def test_fit_one_step_with_three_classes_moves_along_negative_gradient() -> None:
     X = [[1.0], [0.0], [-1.0]]
     y = ["a", "b", "c"]
-    model = LogisticRegression(alpha=0.0, learning_rate=0.3, max_iter=1)
+    model = LogisticRegression(
+        alpha=0.0, solver="gradient_descent", learning_rate=0.3, max_iter=1
+    )
 
     with pytest.warns(ConvergenceWarning, match="did not converge"):
         model.fit(X, y)
@@ -429,7 +573,7 @@ def test_fit_on_three_classes_stores_one_row_of_parameters_per_class(
     X = [[1.0, 2.0], [-1.0, 0.5], [2.0, -1.0], [0.0, 1.0]]
     y = [0, 1, 2, 0]
 
-    model = LogisticRegression(fit_intercept=fit_intercept, max_iter=10_000).fit(X, y)
+    model = LogisticRegression(fit_intercept=fit_intercept).fit(X, y)
 
     assert model.coef_.shape == (3, 2)
     assert model.intercept_.shape == (3,)
@@ -592,6 +736,7 @@ def test_fit_matches_sklearn_on_noisy_data(
     ours = LogisticRegression(
         alpha=alpha,
         fit_intercept=fit_intercept,
+        solver="gradient_descent",
         learning_rate=0.1,
         max_iter=200_000,
         tol=1e-12,
@@ -629,6 +774,7 @@ def test_multiclass_fit_matches_sklearn(
     ours = LogisticRegression(
         alpha=alpha,
         fit_intercept=fit_intercept,
+        solver="gradient_descent",
         learning_rate=0.5,
         max_iter=200_000,
         tol=1e-12,
@@ -660,9 +806,51 @@ def test_multiclass_fit_matches_sklearn(
     np.testing.assert_array_equal(ours.predict(X), reference.predict(X))
 
 
+# L-BFGS converges fast enough for a tighter comparison than the 1e-6 of the
+# binary gradient descent test. Both stop on a gradient tolerance: at tol=1e-8
+# the observed difference is below 5e-8, hence 1e-7. A smaller tol is not used
+# because the loss then becomes flat to machine precision on some of these fits
+# and the line search gives up with a ConvergenceWarning. newton-cg is the
+# reference because it reaches a much tighter tolerance.
+@pytest.mark.parametrize(
+    ("alpha", "C"),
+    [(1.0, 1.0), (5.0, 0.2), (0.0, np.inf)],
+    ids=["alpha-1", "alpha-5", "no-penalty"],
+)
+@pytest.mark.parametrize("fit_intercept", [True, False], ids=["intercept", "no-int"])
+@pytest.mark.parametrize(
+    "data", [_noisy_binary_data, _three_class_data], ids=["binary", "multiclass"]
+)
+def test_lbfgs_fit_matches_sklearn(
+    data: Callable[[], tuple[np.ndarray, np.ndarray]],
+    alpha: float,
+    C: float,
+    fit_intercept: bool,
+) -> None:
+    X, y = data()
+    ours = LogisticRegression(alpha=alpha, fit_intercept=fit_intercept, tol=1e-8).fit(
+        X, y
+    )
+
+    reference = SklearnLogisticRegression(
+        C=C, fit_intercept=fit_intercept, solver="newton-cg", tol=1e-12, max_iter=10_000
+    ).fit(X, y)
+
+    np.testing.assert_allclose(
+        ours.coef_, reference.coef_, rtol=0, atol=1e-7, strict=True
+    )
+    np.testing.assert_allclose(ours.intercept_, reference.intercept_, rtol=0, atol=1e-7)
+    np.testing.assert_allclose(
+        ours.predict_proba(X), reference.predict_proba(X), rtol=0, atol=1e-7
+    )
+    np.testing.assert_array_equal(ours.predict(X), reference.predict(X))
+
+
 def test_two_class_softmax_with_double_alpha_matches_the_sigmoid_model() -> None:
     X, y = _noisy_binary_data()
-    binary = LogisticRegression(alpha=1.0, max_iter=200_000, tol=1e-12).fit(X, y)
+    binary = LogisticRegression(
+        alpha=1.0, solver="gradient_descent", max_iter=200_000, tol=1e-12
+    ).fit(X, y)
 
     params, _ = gradient_descent(
         lambda theta: _softmax_gradient(
@@ -682,14 +870,18 @@ def test_two_class_softmax_with_double_alpha_matches_the_sigmoid_model() -> None
     np.testing.assert_allclose(rows[1, 3] - rows[0, 3], binary.intercept_[0], atol=1e-8)
 
 
+@pytest.mark.parametrize("solver", ["lbfgs", "gradient_descent"])
 @pytest.mark.parametrize("alpha", [0.0, 1.0], ids=["no-penalty", "penalty"])
-def test_multiclass_parameters_sum_to_zero_across_classes(alpha: float) -> None:
+def test_multiclass_parameters_sum_to_zero_across_classes(
+    alpha: float, solver: str
+) -> None:
     X, y = _three_class_data()
 
-    model = LogisticRegression(alpha=alpha, max_iter=10_000).fit(X, y)
+    model = LogisticRegression(alpha=alpha, solver=solver, max_iter=10_000).fit(X, y)
 
     # The gradients sum to zero over the classes (P and Y both sum to 1 in each
-    # row), so descent from zero never leaves that subspace.
+    # row), and both solvers only combine gradients, so starting from zero they
+    # never leave that subspace.
     np.testing.assert_allclose(model.coef_.sum(axis=0), 0.0, atol=1e-12)
     np.testing.assert_allclose(model.intercept_.sum(), 0.0, atol=1e-12)
 
@@ -706,18 +898,29 @@ _labels = hnp.arrays(np.int64, 28, elements=st.integers(0, 1)).map(
 )
 _alphas = st.floats(min_value=1.0, max_value=50.0)
 
-# Fitting is iterative, so these properties run fewer examples. max_iter is
-# generous because pytest turns a ConvergenceWarning into an error.
+# Fitting is iterative, so these properties run fewer examples. Each solver
+# comes with a stopping tolerance it can reach without a ConvergenceWarning
+# (pytest turns one into an error) and the accuracy that tolerance allows when
+# comparing two fits: the curvature is at least alpha / n >= 1/30, so a gradient
+# norm below tol leaves an error of at most about 30 * tol.
 _FEW_EXAMPLES = settings(max_examples=25)
-_FIT_KWARGS = {"max_iter": 20_000, "tol": 1e-10}
+_SOLVERS = pytest.mark.parametrize(
+    ("fit_kwargs", "atol"),
+    [
+        ({"solver": "lbfgs", "tol": 1e-7}, 1e-5),
+        ({"solver": "gradient_descent", "tol": 1e-10, "max_iter": 20_000}, 1e-8),
+    ],
+    ids=["lbfgs", "gd"],
+)
 
 
+@_SOLVERS
 @_FEW_EXAMPLES
 @given(y=_labels, alpha=_alphas)
 def test_predict_proba_gives_valid_probabilities_consistent_with_predict(
-    y: FloatArray, alpha: float
+    y: FloatArray, alpha: float, fit_kwargs: dict[str, object], atol: float
 ) -> None:
-    model = LogisticRegression(alpha=alpha, **_FIT_KWARGS).fit(_X_FIXED, y)  # type: ignore[arg-type]
+    model = LogisticRegression(alpha=alpha, **fit_kwargs).fit(_X_FIXED, y)  # type: ignore[arg-type]
 
     proba = model.predict_proba(_X_FIXED)
 
@@ -729,50 +932,59 @@ def test_predict_proba_gives_valid_probabilities_consistent_with_predict(
     )
 
 
+@_SOLVERS
 @_FEW_EXAMPLES
 @given(y=_labels, alpha=_alphas)
 def test_fit_with_swapped_labels_negates_the_parameters(
-    y: FloatArray, alpha: float
+    y: FloatArray, alpha: float, fit_kwargs: dict[str, object], atol: float
 ) -> None:
-    model = LogisticRegression(alpha=alpha, **_FIT_KWARGS)  # type: ignore[arg-type]
+    model = LogisticRegression(alpha=alpha, **fit_kwargs)  # type: ignore[arg-type]
 
     original = model.fit(_X_FIXED, y).coef_.copy(), model.intercept_.copy()
     swapped = model.fit(_X_FIXED, 1 - y).coef_.copy(), model.intercept_.copy()
 
     # sigmoid(-z) = 1 - sigmoid(z): swapping the classes mirrors the whole
-    # optimization, so (w, b) -> (-w, -b). Gradient descent follows the exact
-    # mirrored path, so only round-off separates the two results.
-    np.testing.assert_allclose(swapped[0], -original[0], atol=1e-9)
-    np.testing.assert_allclose(swapped[1], -original[1], atol=1e-9)
+    # optimization, so (w, b) -> (-w, -b).
+    np.testing.assert_allclose(swapped[0], -original[0], atol=atol)
+    np.testing.assert_allclose(swapped[1], -original[1], atol=atol)
 
 
+@_SOLVERS
 @_FEW_EXAMPLES
 @given(y=_labels, alpha=_alphas, order=st.permutations(range(30)))
 def test_fit_is_invariant_to_the_order_of_the_training_samples(
-    y: FloatArray, alpha: float, order: list[int]
+    y: FloatArray,
+    alpha: float,
+    order: list[int],
+    fit_kwargs: dict[str, object],
+    atol: float,
 ) -> None:
-    model = LogisticRegression(alpha=alpha, **_FIT_KWARGS)  # type: ignore[arg-type]
+    model = LogisticRegression(alpha=alpha, **fit_kwargs)  # type: ignore[arg-type]
 
     original = model.fit(_X_FIXED, y).coef_.copy()
     shuffled = model.fit(_X_FIXED[order], y[order]).coef_.copy()
 
     # The loss is a sum over samples, so row order cannot matter; the sums
     # are only reordered, which changes round-off.
-    np.testing.assert_allclose(shuffled, original, atol=1e-9)
+    np.testing.assert_allclose(shuffled, original, atol=atol)
 
 
+@_SOLVERS
 @_FEW_EXAMPLES
 @given(y=_labels, alpha=_alphas, extra=st.floats(min_value=0.0, max_value=50.0))
 def test_fit_with_larger_alpha_never_increases_coef_norm(
-    y: FloatArray, alpha: float, extra: float
+    y: FloatArray,
+    alpha: float,
+    extra: float,
+    fit_kwargs: dict[str, object],
+    atol: float,
 ) -> None:
-    smaller = LogisticRegression(alpha=alpha, **_FIT_KWARGS).fit(_X_FIXED, y)  # type: ignore[arg-type]
-    larger = LogisticRegression(alpha=alpha + extra, **_FIT_KWARGS).fit(_X_FIXED, y)  # type: ignore[arg-type]
+    smaller = LogisticRegression(alpha=alpha, **fit_kwargs).fit(_X_FIXED, y)  # type: ignore[arg-type]
+    larger = LogisticRegression(alpha=alpha + extra, **fit_kwargs).fit(_X_FIXED, y)  # type: ignore[arg-type]
 
     # The penalized minimum shrinks monotonically in alpha. The slack covers
-    # the stopping tolerance: the gradient norm is below 1e-10 and the
-    # curvature is at least alpha / n >= 1/30, so the error is about 3e-9.
-    assert np.linalg.norm(larger.coef_) <= np.linalg.norm(smaller.coef_) + 1e-7
+    # the stopping tolerance.
+    assert np.linalg.norm(larger.coef_) <= np.linalg.norm(smaller.coef_) + atol
 
 
 # The same design matrix with three classes, all of them always present.
@@ -781,12 +993,13 @@ _labels_three = hnp.arrays(np.int64, 27, elements=st.integers(0, 2)).map(
 )
 
 
+@_SOLVERS
 @_FEW_EXAMPLES
 @given(y=_labels_three, alpha=_alphas)
 def test_multiclass_predict_proba_is_valid_and_consistent_with_predict(
-    y: FloatArray, alpha: float
+    y: FloatArray, alpha: float, fit_kwargs: dict[str, object], atol: float
 ) -> None:
-    model = LogisticRegression(alpha=alpha, **_FIT_KWARGS).fit(_X_FIXED, y)  # type: ignore[arg-type]
+    model = LogisticRegression(alpha=alpha, **fit_kwargs).fit(_X_FIXED, y)  # type: ignore[arg-type]
 
     proba = model.predict_proba(_X_FIXED)
 
@@ -797,12 +1010,17 @@ def test_multiclass_predict_proba_is_valid_and_consistent_with_predict(
     )
 
 
+@_SOLVERS
 @_FEW_EXAMPLES
 @given(y=_labels_three, alpha=_alphas, new_label=st.permutations(range(3)))
 def test_multiclass_fit_with_permuted_labels_permutes_the_probability_columns(
-    y: FloatArray, alpha: float, new_label: list[int]
+    y: FloatArray,
+    alpha: float,
+    new_label: list[int],
+    fit_kwargs: dict[str, object],
+    atol: float,
 ) -> None:
-    model = LogisticRegression(alpha=alpha, **_FIT_KWARGS)  # type: ignore[arg-type]
+    model = LogisticRegression(alpha=alpha, **fit_kwargs)  # type: ignore[arg-type]
 
     original = model.fit(_X_FIXED, y).predict_proba(_X_FIXED)
     permuted = model.fit(_X_FIXED, np.array(new_label)[y.astype(int)]).predict_proba(
@@ -810,8 +1028,8 @@ def test_multiclass_fit_with_permuted_labels_permutes_the_probability_columns(
     )
 
     # Class k is now called new_label[k], so its column moves there. No class is
-    # special in the softmax loss, so only round-off separates the results.
-    np.testing.assert_allclose(permuted[:, new_label], original, atol=1e-9)
+    # special in the softmax loss, so only the solver's accuracy separates them.
+    np.testing.assert_allclose(permuted[:, new_label], original, atol=atol)
 
 
 _shifts = st.floats(min_value=-100.0, max_value=100.0)
@@ -850,11 +1068,25 @@ def test_multiclass_adding_the_same_parameters_to_every_class_changes_nothing(
         ({"alpha": -1.0}, "alpha must be finite and >= 0"),
         ({"alpha": float("nan")}, "alpha must be finite and >= 0"),
         ({"alpha": float("inf")}, "alpha must be finite and >= 0"),
-        ({"learning_rate": 0.0}, "learning_rate must be > 0"),
-        ({"max_iter": 0}, "max_iter must be >= 1"),
-        ({"tol": -1.0}, "tol must be >= 0"),
+        (
+            {"solver": "gradient_descent", "learning_rate": 0.0},
+            "learning_rate must be > 0",
+        ),
+        ({"solver": "lbfgs", "max_iter": 0}, "max_iter must be >= 1"),
+        ({"solver": "lbfgs", "tol": -1.0}, "tol must be >= 0"),
+        ({"solver": "gradient_descent", "max_iter": 0}, "max_iter must be >= 1"),
+        ({"solver": "gradient_descent", "tol": -1.0}, "tol must be >= 0"),
     ],
-    ids=["alpha-negative", "alpha-nan", "alpha-inf", "lr", "max-iter", "tol"],
+    ids=[
+        "alpha-negative",
+        "alpha-nan",
+        "alpha-inf",
+        "gd-lr",
+        "lbfgs-max-iter",
+        "lbfgs-tol",
+        "gd-max-iter",
+        "gd-tol",
+    ],
 )
 def test_fit_with_invalid_hyperparameter_raises_value_error(
     params: dict[str, object], message: str
@@ -865,10 +1097,27 @@ def test_fit_with_invalid_hyperparameter_raises_value_error(
         model.fit([[1.0], [2.0]], [0, 1])
 
 
+def test_fit_with_unknown_solver_raises_value_error_naming_both_solvers() -> None:
+    model = LogisticRegression(solver="newton")
+    message = r"^solver must be 'lbfgs' or 'gradient_descent', got 'newton'\.$"
+
+    with pytest.raises(ValueError, match=message):
+        model.fit([[1.0], [2.0]], [0, 1])
+
+
+def test_fit_with_lbfgs_ignores_an_invalid_learning_rate() -> None:
+    model = LogisticRegression(solver="lbfgs", learning_rate=-1.0)
+
+    model.fit([[1.0], [-1.0]], [1, 0])
+
+    assert model.coef_[0, 0] > 0
+
+
 def test_init_defaults_are_documented_values() -> None:
     assert LogisticRegression().get_params() == {
         "alpha": 1.0,
         "fit_intercept": True,
+        "solver": "lbfgs",
         "learning_rate": 0.1,
         "max_iter": 1000,
         "tol": 1e-6,
@@ -877,12 +1126,18 @@ def test_init_defaults_are_documented_values() -> None:
 
 def test_init_stores_hyperparameters_unchanged() -> None:
     model = LogisticRegression(
-        alpha=0.5, fit_intercept=False, learning_rate=0.2, max_iter=7, tol=1e-3
+        alpha=0.5,
+        fit_intercept=False,
+        solver="gradient_descent",
+        learning_rate=0.2,
+        max_iter=7,
+        tol=1e-3,
     )
 
     assert model.get_params() == {
         "alpha": 0.5,
         "fit_intercept": False,
+        "solver": "gradient_descent",
         "learning_rate": 0.2,
         "max_iter": 7,
         "tol": 1e-3,
@@ -902,7 +1157,7 @@ def test_fit_with_a_single_feature_works() -> None:
 
 
 def test_fit_on_separable_data_without_penalty_warns_and_grows_the_weight() -> None:
-    model = LogisticRegression(alpha=0.0, max_iter=100)
+    model = LogisticRegression(alpha=0.0, solver="gradient_descent", max_iter=100)
 
     with pytest.warns(ConvergenceWarning, match="did not converge"):
         model.fit([[1.0], [-1.0]], [1, 0])
@@ -914,7 +1169,9 @@ def test_fit_on_separable_data_without_penalty_warns_and_grows_the_weight() -> N
 
 
 def test_fit_on_separable_data_with_penalty_converges() -> None:
-    model = LogisticRegression(alpha=1.0).fit([[1.0], [-1.0]], [1, 0])
+    model = LogisticRegression(alpha=1.0, solver="gradient_descent")
+
+    model.fit([[1.0], [-1.0]], [1, 0])
 
     # The penalty gives the loss a finite minimizer, so no warning is raised
     # (pytest would turn one into an error) and the weight stays moderate.
@@ -927,8 +1184,9 @@ def test_fit_on_separable_data_with_penalty_converges() -> None:
 @pytest.mark.skipif(
     "mutmut" in sys.modules, reason="mutmut's trampoline changes the call stack"
 )
-def test_convergence_warning_points_at_the_callers_fit_line() -> None:
-    model = LogisticRegression(max_iter=1)
+@pytest.mark.parametrize("solver", ["lbfgs", "gradient_descent"])
+def test_convergence_warning_points_at_the_callers_fit_line(solver: str) -> None:
+    model = LogisticRegression(solver=solver, max_iter=1)
 
     with pytest.warns(ConvergenceWarning) as record:
         model.fit([[1.0], [-1.0]], [1, 0])
@@ -958,7 +1216,7 @@ def test_refit_with_a_different_number_of_classes_updates_every_shape(
     first_y: list[int], second_y: list[int], n_rows: int
 ) -> None:
     X = [[1.0, 0.0], [-1.0, 0.5], [0.5, -1.0], [0.0, 1.0]]
-    model = LogisticRegression(max_iter=10_000).fit(X, first_y)
+    model = LogisticRegression().fit(X, first_y)
 
     model.fit(X, second_y)
 
@@ -972,7 +1230,7 @@ def test_multiclass_fit_with_string_labels_predicts_the_original_labels() -> Non
     X = [[0.0, 3.0], [0.1, 3.1], [-3.0, -2.0], [-3.1, -2.1], [3.0, -2.0], [3.1, -2.1]]
     y = ["top", "top", "left", "left", "right", "right"]
 
-    model = LogisticRegression(max_iter=10_000).fit(X, y)
+    model = LogisticRegression().fit(X, y)
 
     np.testing.assert_array_equal(model.classes_, ["left", "right", "top"])
     np.testing.assert_array_equal(model.predict(X), y)
@@ -980,7 +1238,7 @@ def test_multiclass_fit_with_string_labels_predicts_the_original_labels() -> Non
 
 
 def test_multiclass_fit_with_a_single_feature_works() -> None:
-    model = LogisticRegression(max_iter=10_000)
+    model = LogisticRegression()
 
     model.fit([[-3.0], [0.0], [3.0]], [0, 1, 2])
 
@@ -990,7 +1248,7 @@ def test_multiclass_fit_with_a_single_feature_works() -> None:
 
 def test_multiclass_fit_with_too_large_learning_rate_raises_value_error() -> None:
     # The penalty step multiplies w by 1 - lr * alpha / n, which blows up.
-    model = LogisticRegression(alpha=1.0, learning_rate=1e10)
+    model = LogisticRegression(alpha=1.0, solver="gradient_descent", learning_rate=1e10)
 
     with pytest.raises(ValueError, match="diverged"):
         model.fit([[-1.0], [0.0], [1.0]], [0, 1, 2])

@@ -5,12 +5,14 @@ Run with ``uv run python examples/logistic_regression.py``.
 1. Classify two noisy clusters, with string labels, and read probabilities.
 2. Classify three clusters (softmax regression): one row of weights per class.
 3. How the penalty ``alpha`` shrinks the weights and softens the probabilities.
-4. Why features must be scaled: gradient descent needs far more iterations
-   (or fails to converge) on features of very different magnitudes.
+4. Why features should be scaled: gradient descent needs far more iterations
+   (or fails to converge) on features of very different magnitudes, while
+   L-BFGS (the default solver) copes much better.
 5. Linearly separable data: without a penalty the weights grow without bound.
-6. Agreement with scikit-learn's ``LogisticRegression`` when it is installed.
-7. A benchmark times ``fit`` here, and scikit-learn's when it is installed, on
-   binary problems of growing size.
+6. Both solvers against scikit-learn's ``LogisticRegression``, when it is
+   installed.
+7. A benchmark times ``fit`` with both solvers, and scikit-learn's when it is
+   installed, on binary problems of growing size.
 """
 
 import time
@@ -57,7 +59,7 @@ def standardize(X: NDArray[np.float64]) -> NDArray[np.float64]:
 def show_classification() -> None:
     """Fit on string labels and print accuracy and a few probabilities."""
     X, y = make_clusters()
-    model = LogisticRegression(max_iter=10_000).fit(X, y)
+    model = LogisticRegression().fit(X, y)
 
     print("Classification (labels are strings)")
     print(f"  classes_ = {model.classes_}  (the second one is the positive class)")
@@ -74,7 +76,7 @@ def show_classification() -> None:
 def show_multiclass() -> None:
     """With three classes each one gets its own weights and intercept."""
     X, y = make_three_clusters()
-    model = LogisticRegression(max_iter=10_000).fit(X, y)
+    model = LogisticRegression().fit(X, y)
 
     print("\nThree classes (softmax regression)")
     print(f"  classes_ = {model.classes_}")
@@ -96,7 +98,7 @@ def show_regularization() -> None:
 
     print("\nRegularization (the intercept is never penalized)")
     for alpha in [0.0, 1.0, 10.0, 100.0]:
-        model = LogisticRegression(alpha=alpha, max_iter=20_000).fit(X, y)
+        model = LogisticRegression(alpha=alpha).fit(X, y)
         confident = np.mean(np.max(model.predict_proba(X), axis=1) > 0.9)
         print(
             f"  alpha={alpha:>6}: ||w|| = {np.linalg.norm(model.coef_):.3f}, "
@@ -104,11 +106,11 @@ def show_regularization() -> None:
         )
 
 
-def fit_and_count(X: NDArray[np.float64], y: NDArray[np.str_]) -> str:
+def fit_and_count(X: NDArray[np.float64], y: NDArray[np.str_], solver: str) -> str:
     """Fit with a fixed budget and describe how it went."""
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        model = LogisticRegression(max_iter=20_000).fit(X, y)
+        model = LogisticRegression(solver=solver, max_iter=20_000).fit(X, y)
     if any(issubclass(w.category, ConvergenceWarning) for w in caught):
         return f"did NOT converge in {model.n_iter_} iterations"
     return f"converged in {model.n_iter_} iterations"
@@ -120,65 +122,67 @@ def show_scaling() -> None:
     X_unscaled = X * np.array([1.0, 100.0])  # second feature in other units
 
     print("\nFeature scaling (second feature multiplied by 100)")
-    print(f"  raw features:    {fit_and_count(X_unscaled, y)}")
-    print(f"  standardized:    {fit_and_count(standardize(X_unscaled), y)}")
+    for solver in ["gradient_descent", "lbfgs"]:
+        print(f"  {solver}")
+        print(f"    raw features: {fit_and_count(X_unscaled, y, solver)}")
+        print(f"    standardized: {fit_and_count(standardize(X_unscaled), y, solver)}")
 
 
 def show_separable_data() -> None:
-    """Without a penalty the loss has no minimum on separable data."""
+    """Without a penalty the loss has no minimum on separable data.
+
+    The gradient still gets arbitrarily small as the weight grows, so the solver
+    stops wherever ``tol`` says: a tighter ``tol`` gives a larger weight.
+    """
     X = np.array([[1.0], [2.0], [-1.0], [-2.0]])
     y = np.array([1, 1, 0, 0])
 
     print("\nLinearly separable data")
     for alpha in [0.0, 1.0]:
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            model = LogisticRegression(alpha=alpha, max_iter=5000).fit(X, y)
-        status = "warned (not converged)" if caught else "converged"
-        print(
-            f"  alpha={alpha}: w = {model.coef_[0, 0]:.3f} after "
-            f"{model.n_iter_} iterations, {status}"
-        )
+        for tol in [1e-4, 1e-8]:
+            model = LogisticRegression(alpha=alpha, tol=tol).fit(X, y)
+            print(
+                f"  alpha={alpha}, tol={tol:.0e}: w = {model.coef_[0, 0]:.3f} after "
+                f"{model.n_iter_} iterations"
+            )
+
+
+def our_solvers(alpha: float) -> dict[str, LogisticRegression]:
+    """Return one unfitted model per solver, with the same stopping tolerance."""
+    return {
+        "mlfs lbfgs": LogisticRegression(alpha=alpha, tol=1e-8),
+        "mlfs gradient descent": LogisticRegression(
+            alpha=alpha,
+            solver="gradient_descent",
+            learning_rate=0.5,
+            max_iter=100_000,
+            tol=1e-8,
+        ),
+    }
 
 
 def compare_with_sklearn() -> None:
-    """Compare with scikit-learn, whose ``C`` is ``1 / alpha``."""
-    X, y = make_clusters()
-    ours = LogisticRegression(alpha=1.0, max_iter=100_000, tol=1e-10).fit(X, y)
-
+    """Compare both solvers with scikit-learn, whose ``C`` is ``1 / alpha``."""
     print("\nAgreement with scikit-learn (alpha=1, i.e. C=1)")
-    print(f"  mlfs:    w = {np.round(ours.coef_[0], 6)}  b = {ours.intercept_[0]:.6f}")
     try:
         # scikit-learn is only a dev dependency, so this part is optional.
         from sklearn.linear_model import LogisticRegression as SklearnLogReg
-
-        reference = SklearnLogReg(C=1.0, tol=1e-10).fit(X, y)
-        print(
-            f"  sklearn: w = {np.round(reference.coef_[0], 6)}  "
-            f"b = {reference.intercept_[0]:.6f}"
-        )
     except ImportError:
-        print("  (scikit-learn not installed: skipping the reference)")
+        print("  (scikit-learn not installed: skipping the comparison)")
+        return
 
-
-def compare_multiclass_with_sklearn() -> None:
-    """Compare the largest difference in probabilities on three classes."""
-    X, y = make_three_clusters()
-    ours = LogisticRegression(
-        alpha=1.0, learning_rate=0.5, max_iter=100_000, tol=1e-10
-    ).fit(X, y)
-
-    print("\nAgreement with scikit-learn on three classes (alpha=1)")
-    try:
-        # scikit-learn is only a dev dependency, so this part is optional.
-        from sklearn.linear_model import LogisticRegression as SklearnLogReg
-
+    for title, (X, y) in [
+        ("two classes", make_clusters()),
+        ("three classes", make_three_clusters()),
+    ]:
         # newton-cg reaches a tight tolerance more reliably than lbfgs.
         reference = SklearnLogReg(C=1.0, solver="newton-cg", tol=1e-10).fit(X, y)
-        gap = np.abs(ours.predict_proba(X) - reference.predict_proba(X)).max()
-        print(f"  largest difference between predicted probabilities: {gap:.1e}")
-    except ImportError:
-        print("  (scikit-learn not installed: skipping the reference)")
+        expected = reference.predict_proba(X)
+        print(f"  {title}: largest difference between predicted probabilities")
+        for name, model in our_solvers(alpha=1.0).items():
+            model.fit(X, y)
+            gap = np.abs(model.predict_proba(X) - expected).max()
+            print(f"    {name:<24}{gap:.1e}  ({model.n_iter_} iterations)")
 
 
 def best_time(func: Callable[[], object], repeats: int = 5) -> float:
@@ -198,27 +202,30 @@ def best_time(func: Callable[[], object], repeats: int = 5) -> float:
 def benchmark(n_samples: int, n_features: int) -> None:
     """Time ``fit`` on one random, standardized problem and print a table.
 
-    Plain gradient descent needs thousands of cheap steps, while scikit-learn's
-    L-BFGS uses curvature information to need only dozens, so expect ours to
-    be much slower: the point of this library is clarity, not speed.
+    Plain gradient descent needs many cheap steps, while L-BFGS uses curvature
+    information to need only a few. scikit-learn's L-BFGS runs compiled code, so
+    it can still be faster per iteration: the point of this library is clarity.
     """
     rng = np.random.default_rng(1)
     X = rng.normal(size=(n_samples, n_features))
     probability = 1 / (1 + np.exp(-(X @ rng.normal(size=n_features))))
     y = (rng.random(n_samples) < probability).astype(int)
 
-    def fit_ours() -> None:
+    def fit_with(solver: str) -> LogisticRegression:
         # Hitting max_iter is fine for timing; keep the output clean.
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", ConvergenceWarning)
-            LogisticRegression(alpha=1.0, max_iter=10_000, tol=1e-8).fit(X, y)
+            return LogisticRegression(solver=solver, max_iter=10_000).fit(X, y)
 
-    methods: dict[str, Callable[[], object]] = {"mlfs gradient descent": fit_ours}
+    methods: dict[str, Callable[[], object]] = {
+        "mlfs lbfgs": lambda: fit_with("lbfgs"),
+        "mlfs gradient descent": lambda: fit_with("gradient_descent"),
+    }
     try:
         # scikit-learn is only a dev dependency, so this part is optional.
         from sklearn.linear_model import LogisticRegression as SklearnLogReg
 
-        methods["sklearn (lbfgs)"] = lambda: SklearnLogReg(tol=1e-8).fit(X, y)
+        methods["sklearn (lbfgs)"] = lambda: SklearnLogReg(tol=1e-6).fit(X, y)
     except ImportError:
         print("(scikit-learn not installed: skipping the reference timing)")
 
@@ -235,7 +242,6 @@ def main() -> None:
     show_scaling()
     show_separable_data()
     compare_with_sklearn()
-    compare_multiclass_with_sklearn()
 
     for n_samples, n_features in [(100, 3), (2_000, 10), (20_000, 30)]:
         benchmark(n_samples, n_features)

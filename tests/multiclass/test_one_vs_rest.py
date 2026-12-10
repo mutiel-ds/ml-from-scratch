@@ -288,9 +288,11 @@ def test_logistic_decision_function_matches_scikit_learn(n_classes: int) -> None
     X_new = np.random.default_rng(1).normal(scale=3.0, size=(40, 2))
     # sklearn minimizes C * sum(loss) + penalty / 2, ours alpha-penalized mean
     # loss, so alpha = 1 / C. Both solvers stop near the optimum, hence the
-    # tolerance of 1e-4 (the optimum itself is the same).
+    # tolerance of 1e-4 (the optimum itself is the same). tol=1e-8 because
+    # below about 1e-9 a step lowers the loss by less than float64 rounding,
+    # so L-BFGS stops early with a ConvergenceWarning.
     model = OneVsRestClassifier(
-        LogisticRegression(alpha=1.0, max_iter=100_000, tol=1e-10)
+        LogisticRegression(alpha=1.0, max_iter=100_000, tol=1e-8)
     )
     reference = SklearnOneVsRest(SklearnLogisticRegression(C=1.0, tol=1e-10))
 
