@@ -8,11 +8,13 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 from hypothesis.extra import numpy as hnp
+from scipy.optimize import approx_fprime
 from sklearn.linear_model import Ridge as SklearnRidge
 
 from mlfs._typing import FloatArray
 from mlfs.exceptions import ConvergenceWarning, NotFittedError
 from mlfs.linear_model import LinearRegression, Ridge
+from mlfs.linear_model._ridge import _gradient, _loss_and_gradient
 from mlfs.utils.estimator_checks import check_estimator
 
 _CLOSED_FORM = ["solve", "lstsq"]
@@ -28,8 +30,18 @@ _CLOSED_FORM = ["solve", "lstsq"]
         Ridge(alpha=0.0),
         Ridge(solver="lstsq"),
         Ridge(solver="gradient_descent", learning_rate=0.1, max_iter=5000, tol=1e-8),
+        Ridge(solver="lbfgs"),
+        Ridge(solver="lbfgs", fit_intercept=False),
     ],
-    ids=["defaults", "no-intercept", "alpha-zero", "lstsq", "gradient-descent"],
+    ids=[
+        "defaults",
+        "no-intercept",
+        "alpha-zero",
+        "lstsq",
+        "gradient-descent",
+        "lbfgs",
+        "lbfgs-no-int",
+    ],
 )
 def test_ridge_satisfies_estimator_contract(estimator: Ridge) -> None:
     check_estimator(estimator)
@@ -384,6 +396,173 @@ def test_fit_with_closed_form_solver_does_not_set_n_iter(solver: str) -> None:
     assert not hasattr(model, "n_iter_")
 
 
+# --- L-BFGS -----------------------------------------------------------------
+
+
+def test_loss_and_gradient_on_two_samples_returns_hand_computed_values() -> None:
+    X = np.array([[1.0], [2.0]])
+    y = np.array([1.0, 2.0])
+
+    loss, gradient = _loss_and_gradient(np.array([0.25]), X, y, alpha=2.0)
+
+    # residuals = [0.25 - 1, 0.5 - 2] = [-0.75, -1.5]
+    # loss = (0.5625 + 2.25 + 2 * 0.0625) / (2 * 2) = 2.9375 / 4 = 0.734375
+    # gradient = (1*(-0.75) + 2*(-1.5) + 2 * 0.25) / 2 = -3.25 / 2 = -1.625
+    assert loss == pytest.approx(0.734375)
+    np.testing.assert_allclose(gradient, [-1.625])
+
+
+def test_gradient_matches_finite_differences_of_the_loss() -> None:
+    rng = np.random.default_rng(4)
+    X = rng.normal(size=(20, 3))
+    y = rng.normal(size=20)
+    w = rng.normal(size=3)
+
+    gradient = _gradient(w, X, y, alpha=5.0)
+    numeric = approx_fprime(w, lambda v: _loss_and_gradient(v, X, y, alpha=5.0)[0])
+
+    # Forward differences with a step of about 1.5e-8 are only accurate to
+    # roughly 1e-7.
+    np.testing.assert_allclose(gradient, numeric, atol=1e-6)
+
+
+def test_lbfgs_with_one_iteration_warns_and_returns_first_step() -> None:
+    model = Ridge(alpha=1.0, solver="lbfgs", max_iter=1, fit_intercept=False)
+
+    message = (
+        "L-BFGS did not converge within max_iter=1 iterations. "
+        "Increase max_iter or scale the features."
+    )
+    with pytest.warns(ConvergenceWarning, match=re.escape(message)):
+        model.fit([[1], [2]], [1, 2])
+
+    # gradient at w = 0 is -2.5. The first trial step moves by at most 1, to
+    # w = 1, which lowers the loss from 1.25 to 0.25 and is accepted.
+    np.testing.assert_allclose(model.coef_, [1.0])
+    assert model.n_iter_ == 1
+
+
+def test_lbfgs_on_one_feature_reaches_the_minimum_in_two_iterations() -> None:
+    model = Ridge(alpha=1.0, solver="lbfgs", fit_intercept=False).fit(
+        [[1], [2]], [1, 2]
+    )
+
+    # w = sum(x * y) / (sum(x**2) + alpha) = 5 / 6. In one dimension the second
+    # step uses the exact curvature of the quadratic loss.
+    np.testing.assert_allclose(model.coef_, [5.0 / 6.0])
+    assert model.n_iter_ == 2
+
+
+@pytest.mark.parametrize("fit_intercept", [True, False], ids=["intercept", "no-int"])
+def test_lbfgs_with_alpha_zero_on_exact_plane_recovers_generating_weights(
+    fit_intercept: bool,
+) -> None:
+    # The columns sum to zero, so centering changes nothing but the intercept.
+    X = [[-1, -1], [1, -1], [-1, 1], [1, 1]]
+    y = [1, 5, -5, -1]  # y = 2*x1 - 3*x2
+
+    model = Ridge(
+        alpha=0.0, solver="lbfgs", fit_intercept=fit_intercept, tol=1e-10
+    ).fit(X, y)
+
+    # X^T X / n is the identity, so the weight error is at most tol = 1e-10.
+    np.testing.assert_allclose(model.coef_, [2.0, -3.0], atol=1e-10)
+    assert model.intercept_ == pytest.approx(0.0, abs=1e-10)
+
+
+def test_lbfgs_on_exact_line_with_intercept_recovers_slope_and_intercept() -> None:
+    model = Ridge(alpha=0.0, solver="lbfgs", tol=1e-10).fit(
+        [[1], [2], [3]], [2, 5, 8]
+    )  # y = 3x - 1
+
+    # lambda_min = 2/3, so the weight error is below 2e-10.
+    np.testing.assert_allclose(model.coef_, [3.0], atol=2e-10)
+    # b = mean(y) - mean(x) * w doubles the weight error.
+    assert model.intercept_ == pytest.approx(-1.0, abs=4e-10)
+
+
+@pytest.mark.parametrize("solver", [*_CLOSED_FORM, "sklearn"])
+@pytest.mark.parametrize("fit_intercept", [True, False], ids=["intercept", "no-int"])
+def test_lbfgs_matches_closed_form_on_noisy_data(
+    fit_intercept: bool, solver: str
+) -> None:
+    rng = np.random.default_rng(2)
+    X = rng.normal(size=(50, 3))
+    y = X @ [1.5, -2.0, 0.5] + 3.0 + rng.normal(scale=0.5, size=50)
+    references = {
+        "solve": Ridge(alpha=5.0, fit_intercept=fit_intercept, solver="solve"),
+        "lstsq": Ridge(alpha=5.0, fit_intercept=fit_intercept, solver="lstsq"),
+        "sklearn": SklearnRidge(alpha=5.0, fit_intercept=fit_intercept),
+    }
+
+    ours = Ridge(alpha=5.0, fit_intercept=fit_intercept, solver="lbfgs", tol=1e-10).fit(
+        X, y
+    )
+    reference = references[solver].fit(X, y)
+
+    # The loss is quadratic, so a gradient below tol = 1e-10 bounds the weight
+    # error by tol / lambda_min, with lambda_min about 0.89 here: below 2e-10.
+    np.testing.assert_allclose(ours.coef_, reference.coef_, atol=2e-10)
+    assert ours.intercept_ == pytest.approx(reference.intercept_, abs=2e-10)
+
+
+def test_lbfgs_with_gradient_below_tol_at_zero_does_not_move() -> None:
+    model = Ridge(solver="lbfgs", tol=3.0, fit_intercept=False).fit([[1], [2]], [1, 2])
+
+    # gradient at w = 0 is -2.5, already below tol = 3
+    np.testing.assert_array_equal(model.coef_, [0.0])
+    assert model.n_iter_ == 0
+
+
+def test_lbfgs_ignores_the_learning_rate() -> None:
+    model = Ridge(solver="lbfgs", learning_rate=0.0, fit_intercept=False)
+
+    model.fit([[1], [2]], [1, 2])
+
+    np.testing.assert_allclose(model.coef_, [5.0 / 6.0])
+
+
+@pytest.mark.skipif(
+    "mutmut" in sys.modules, reason="mutmut's trampoline changes the call stack"
+)
+def test_lbfgs_warning_points_at_the_callers_fit_line() -> None:
+    model = Ridge(solver="lbfgs", max_iter=1)
+
+    with pytest.warns(ConvergenceWarning) as record:
+        model.fit([[0], [1], [2], [3], [4]], [1, 3, 5, 7, 9])
+
+    assert record[0].filename == __file__
+
+
+@pytest.mark.parametrize("solver", _CLOSED_FORM)
+def test_refit_with_closed_form_after_lbfgs_clears_n_iter(solver: str) -> None:
+    X = [[1], [2]]
+    y = [0, 0]
+    model = Ridge(solver="lbfgs").fit(X, y)
+    assert model.n_iter_ == 0
+
+    model.set_params(solver=solver).fit(X, y)
+
+    assert not hasattr(model, "n_iter_")
+
+
+@pytest.mark.parametrize(
+    ("params", "message"),
+    [
+        ({"max_iter": 0}, "max_iter must be >= 1, got 0."),
+        ({"tol": -1.0}, "tol must be >= 0, got -1.0."),
+    ],
+    ids=["max-iter", "tol"],
+)
+def test_lbfgs_with_invalid_hyperparameter_raises_value_error(
+    params: dict[str, object], message: str
+) -> None:
+    model = Ridge(solver="lbfgs", **params)  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match=re.escape(message)):
+        model.fit([[1.0], [2.0]], [1.0, 2.0])
+
+
 # --- Hyperparameters --------------------------------------------------------
 
 
@@ -422,7 +601,13 @@ def test_fit_with_zero_tol_is_accepted() -> None:
         ({"alpha": -1.0}, "alpha must be finite and >= 0"),
         ({"alpha": float("nan")}, "alpha must be finite and >= 0"),
         ({"alpha": float("inf")}, "alpha must be finite and >= 0"),
-        ({"solver": "svd"}, "solver must be one of"),
+        (
+            {"solver": "svd"},
+            re.escape(
+                "solver must be one of "
+                "('solve', 'lstsq', 'gradient_descent', 'lbfgs'), got 'svd'."
+            ),
+        ),
         ({"learning_rate": 0.0}, "learning_rate must be > 0"),
         ({"max_iter": 0}, "max_iter must be >= 1"),
         ({"tol": -1.0}, "tol must be >= 0"),

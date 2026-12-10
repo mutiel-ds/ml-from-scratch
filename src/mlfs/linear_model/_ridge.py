@@ -6,12 +6,54 @@ import numpy as np
 
 from mlfs._typing import ArrayLike, FloatArray
 from mlfs.base import BaseRegressor, check_is_fitted
-from mlfs.utils._optimize import check_gradient_descent_params, gradient_descent
+from mlfs.utils._optimize import (
+    check_gradient_descent_params,
+    check_lbfgs_params,
+    gradient_descent,
+    lbfgs,
+)
 from mlfs.utils.validation import check_array, check_n_features, check_X_y
 
 __all__ = ["Ridge"]
 
-_SOLVERS = ("solve", "lstsq", "gradient_descent")
+_SOLVERS = ("solve", "lstsq", "gradient_descent", "lbfgs")
+
+
+def _gradient_from_residuals(
+    w: FloatArray, residuals: FloatArray, X: FloatArray, *, alpha: float
+) -> FloatArray:
+    r"""Compute :func:`_gradient` from the residuals :math:`r = Xw - y`."""
+    gradient: FloatArray = (X.T @ residuals + alpha * w) / X.shape[0]
+    return gradient
+
+
+def _gradient(
+    w: FloatArray, X: FloatArray, y: FloatArray, *, alpha: float
+) -> FloatArray:
+    r"""Gradient of the loss of :func:`_loss_and_gradient` with respect to w.
+
+    .. math::
+
+        \nabla_w L = \frac{1}{n} \left( X^\top (Xw - y) + \alpha w \right)
+    """
+    return _gradient_from_residuals(w, X @ w - y, X, alpha=alpha)
+
+
+def _loss_and_gradient(
+    w: FloatArray, X: FloatArray, y: FloatArray, *, alpha: float
+) -> tuple[float, FloatArray]:
+    r"""Penalized half mean squared error and its gradient.
+
+    .. math::
+
+        L = \frac{1}{2n} \left( \lVert Xw - y \rVert_2^2
+        + \alpha \lVert w \rVert_2^2 \right)
+
+    The residuals are computed once and shared by the two results.
+    """
+    residuals = X @ w - y
+    loss = float(residuals @ residuals + alpha * (w @ w)) / (2 * X.shape[0])
+    return loss, _gradient_from_residuals(w, residuals, X, alpha=alpha)
 
 
 class Ridge(BaseRegressor):
@@ -46,7 +88,7 @@ class Ridge(BaseRegressor):
     solution is multiplied by :math:`\sigma_i^2 / (\sigma_i^2 + \alpha)`, so
     directions with small singular values are shrunk the most.
 
-    Three solvers are available. None of them inverts a matrix explicitly.
+    Four solvers are available. None of them inverts a matrix explicitly.
 
     * ``"solve"`` solves the regularized normal equation with
       ``numpy.linalg.solve``. It is fast, but forming :math:`X_c^\top X_c`
@@ -66,8 +108,20 @@ class Ridge(BaseRegressor):
     * ``"gradient_descent"`` minimizes
       :math:`\frac{1}{2n}(\lVert X_c w - y_c \rVert_2^2 + \alpha \lVert w
       \rVert_2^2)`, whose gradient is
-      :math:`\frac{1}{n}(X_c^\top (X_c w - y_c) + \alpha w)`. The factor
-      :math:`1/n` does not move the minimizer, so all solvers agree.
+      :math:`\frac{1}{n}(X_c^\top (X_c w - y_c) + \alpha w)`, with fixed-size
+      steps against the gradient, starting from :math:`w = 0`. The factor
+      :math:`1/(2n)` does not move the minimizer, so all solvers agree.
+    * ``"lbfgs"`` minimizes the same loss from the same start with a
+      quasi-Newton method: it estimates the curvature from the last few
+      gradients and picks each step length with a line search, so it needs no
+      learning rate and typically far fewer iterations. See Liu and Nocedal,
+      "On the limited memory BFGS method for large scale optimization",
+      *Mathematical Programming* 45 (1989),
+      https://doi.org/10.1007/BF01589116.
+
+    The closed-form solvers are exact and have nothing to tune, so one of them
+    is the default. The iterative solvers are mainly useful for learning and
+    comparison.
 
     Parameters
     ----------
@@ -77,15 +131,18 @@ class Ridge(BaseRegressor):
     fit_intercept : bool, default=True
         Whether to fit an intercept. If False, the model passes through the
         origin and the data is not centered.
-    solver : {"solve", "lstsq", "gradient_descent"}, default="solve"
+    solver : {"solve", "lstsq", "gradient_descent", "lbfgs"}, default="solve"
         How the weights are computed; see above.
     learning_rate : float, default=0.01
         Step size of gradient descent. Ignored by the other solvers.
     max_iter : int, default=1000
-        Maximum number of gradient descent steps. Ignored by the other solvers.
+        Maximum number of iterations of ``"gradient_descent"`` and
+        ``"lbfgs"``. Ignored by the closed-form solvers.
     tol : float, default=1e-6
-        Gradient descent stops when the norm of the gradient falls below this
-        value. Ignored by the other solvers.
+        The iterative solvers stop when the norm of the gradient falls below
+        this value. Ignored by the closed-form solvers. ``"lbfgs"`` compares
+        loss values, so on noisy data a ``tol`` much below ``1e-8`` may be out
+        of reach.
 
     Attributes
     ----------
@@ -96,8 +153,8 @@ class Ridge(BaseRegressor):
     n_features_in_ : int
         Number of features seen during ``fit``.
     n_iter_ : int
-        Number of gradient descent steps run. Only set by
-        ``solver="gradient_descent"``.
+        Number of iterations run. Only set by ``solver="gradient_descent"``
+        and ``solver="lbfgs"``.
 
     Examples
     --------
@@ -120,7 +177,7 @@ class Ridge(BaseRegressor):
         self,
         alpha: float = 1.0,
         fit_intercept: bool = True,
-        solver: Literal["solve", "lstsq", "gradient_descent"] = "solve",
+        solver: Literal["solve", "lstsq", "gradient_descent", "lbfgs"] = "solve",
         learning_rate: float = 0.01,
         max_iter: int = 1000,
         tol: float = 1e-6,
@@ -140,7 +197,10 @@ class Ridge(BaseRegressor):
             raise ValueError(f"alpha must be finite and >= 0, got {self.alpha}.")
         if self.solver not in _SOLVERS:
             raise ValueError(f"solver must be one of {_SOLVERS}, got {self.solver!r}.")
-        check_gradient_descent_params(self.learning_rate, self.max_iter, self.tol)
+        if self.solver == "lbfgs":
+            check_lbfgs_params(self.max_iter, self.tol)
+        else:
+            check_gradient_descent_params(self.learning_rate, self.max_iter, self.tol)
 
     def _solve(self, X: FloatArray, y: FloatArray) -> FloatArray:
         """Solve the regularized normal equation with ``np.linalg.solve``."""
@@ -188,9 +248,16 @@ class Ridge(BaseRegressor):
         Raises
         ------
         ValueError
-            If a hyperparameter or the data is invalid, or if the normal
-            equation is singular (``solver="solve"`` with ``alpha=0`` and
-            collinear features).
+            If a hyperparameter or the data is invalid, if the normal equation
+            is singular (``solver="solve"`` with ``alpha=0`` and collinear
+            features), if gradient descent diverges, or if the values are too
+            large for ``"lbfgs"`` to evaluate the loss.
+
+        Warns
+        -----
+        ConvergenceWarning
+            If ``max_iter`` iterations were not enough to reach ``tol``, or if
+            the L-BFGS line search can no longer lower the loss.
         """
         self._check_params()
         X_checked, y_checked = check_X_y(X, y)
@@ -206,15 +273,20 @@ class Ridge(BaseRegressor):
         X_centered = X_checked - X_offset
         y_centered = y_checked - y_offset
 
-        if self.solver == "gradient_descent":
-            n_samples = X_centered.shape[0]
-            # Called directly from fit so the ConvergenceWarning points at the
-            # user's fit(...) line.
-            coef, self.n_iter_ = gradient_descent(
-                lambda w: (
-                    (X_centered.T @ (X_centered @ w - y_centered) + self.alpha * w)
-                    / n_samples
+        # The iterative solvers are called directly from fit so that their
+        # ConvergenceWarning points at the user's fit(...) line.
+        if self.solver == "lbfgs":
+            coef, self.n_iter_ = lbfgs(
+                lambda w: _loss_and_gradient(
+                    w, X_centered, y_centered, alpha=self.alpha
                 ),
+                np.zeros(X_centered.shape[1]),
+                max_iter=self.max_iter,
+                tol=self.tol,
+            )
+        elif self.solver == "gradient_descent":
+            coef, self.n_iter_ = gradient_descent(
+                lambda w: _gradient(w, X_centered, y_centered, alpha=self.alpha),
                 np.zeros(X_centered.shape[1]),
                 learning_rate=self.learning_rate,
                 max_iter=self.max_iter,
@@ -225,7 +297,7 @@ class Ridge(BaseRegressor):
                 coef = self._solve(X_centered, y_centered)
             else:
                 coef = self._lstsq(X_centered, y_centered)
-            # A previous gradient descent fit must not leave a stale count.
+            # A previous iterative fit must not leave a stale count.
             vars(self).pop("n_iter_", None)
 
         self.coef_ = coef
