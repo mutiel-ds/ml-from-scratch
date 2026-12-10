@@ -155,12 +155,12 @@ Mutation testing so far:
   0 for the missing intercepts (softmax ignores a shared shift), and
   `y_numeric=None` or `astype(None)`, which act as `False` and float64.
 - `mlfs.linear_model._linear_regression*` and `_ridge*` (with the L-BFGS
-  solver): 134 of 136 and 198 of 200 killed. In both, one survivor adds the
-  mean of `y` instead of subtracting it. The weights stay the same in exact
-  arithmetic, but they lose about 100 times more precision when `y` has a
-  large offset; a new test with an offset of `1e9` in each module now catches
-  it. The other survivor in each drops `rcond=None` from `np.linalg.lstsq`,
-  which since NumPy 2.0 is already the default (equivalent).
+  solver): 135 of 136 and 199 of 200 killed. A test with a target offset of
+  `1e9` in each module catches adding the mean of `y` instead of subtracting
+  it: the weights are the same in exact arithmetic but lose about 100 times
+  more precision. The one survivor in each drops `rcond=None` from
+  `np.linalg.lstsq`, which since NumPy 2.0 is already the default
+  (equivalent).
 - `check_fitted_attributes` compares a hyperparameter that is an estimator by
   class and, recursively, by its hyperparameters, and fails if `fit` trains the
   given estimator instead of a `clone` of it. Before, every meta-estimator
