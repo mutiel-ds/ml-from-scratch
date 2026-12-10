@@ -14,7 +14,11 @@ from sklearn.linear_model import Ridge as SklearnRidge
 from mlfs._typing import FloatArray
 from mlfs.exceptions import ConvergenceWarning, NotFittedError
 from mlfs.linear_model import LinearRegression, Ridge
-from mlfs.linear_model._ridge import _gradient, _loss_and_gradient
+from mlfs.linear_model._ridge import (
+    _batch_gradient,
+    _gradient,
+    _loss_and_gradient,
+)
 from mlfs.utils.estimator_checks import check_estimator
 
 _CLOSED_FORM = ["solve", "lstsq"]
@@ -32,6 +36,8 @@ _CLOSED_FORM = ["solve", "lstsq"]
         Ridge(solver="gradient_descent", learning_rate=0.1, max_iter=5000, tol=1e-8),
         Ridge(solver="lbfgs"),
         Ridge(solver="lbfgs", fit_intercept=False),
+        Ridge(solver="sgd", learning_rate=0.1, batch_size=8),
+        Ridge(solver="sgd", learning_rate=0.1, batch_size=8, fit_intercept=False),
     ],
     ids=[
         "defaults",
@@ -41,6 +47,8 @@ _CLOSED_FORM = ["solve", "lstsq"]
         "gradient-descent",
         "lbfgs",
         "lbfgs-no-int",
+        "sgd",
+        "sgd-no-int",
     ],
 )
 def test_ridge_satisfies_estimator_contract(estimator: Ridge) -> None:
@@ -578,6 +586,299 @@ def test_lbfgs_with_invalid_hyperparameter_raises_value_error(
         model.fit([[1.0], [2.0]], [1.0, 2.0])
 
 
+# --- SGD ---------------------------------------------------------------------
+
+
+def test_batch_gradient_on_one_sample_keeps_the_full_data_penalty() -> None:
+    X = np.array([[1.0], [2.0]])
+    y = np.array([1.0, 2.0])
+
+    gradient = _batch_gradient(np.array([0.25]), np.array([1]), X, y, alpha=2.0)
+
+    # second sample only: residual = 0.5 - 2 = -1.5, data term 2 * (-1.5) = -3.
+    # The penalty is divided by n = 2, not by the batch size 1:
+    # 2 * 0.25 / 2 = 0.25. Total -2.75 (it would be -2.5 with |B|).
+    np.testing.assert_allclose(gradient, [-2.75])
+
+
+@pytest.mark.parametrize(
+    "order",
+    [np.arange(20), np.random.default_rng(0).permutation(20)],
+    ids=["in-order", "shuffled"],
+)
+def test_batch_gradient_over_every_sample_is_exactly_the_full_gradient(
+    order: np.ndarray,
+) -> None:
+    rng = np.random.default_rng(4)
+    X = rng.normal(size=(20, 3))
+    y = rng.normal(size=20)
+    w = rng.normal(size=3)
+
+    gradient = _batch_gradient(w, order, X, y, alpha=3.0)
+
+    # Exact equality (penalty included): a full batch must not differ even by rounding.
+    np.testing.assert_array_equal(gradient, _gradient(w, X, y, alpha=3.0))
+
+
+@pytest.mark.parametrize(
+    "fit_intercept", [True, False], ids=["intercept", "no-intercept"]
+)
+@pytest.mark.parametrize("batch_size", [50, 1000], ids=["n-samples", "larger"])
+def test_sgd_with_full_batches_equals_gradient_descent_exactly(
+    batch_size: int, fit_intercept: bool
+) -> None:
+    rng = np.random.default_rng(2)
+    X = rng.normal(size=(50, 3))
+    y = X @ [1.5, -2.0, 0.5] + 3.0 + rng.normal(scale=0.5, size=50)
+    sgd_model = Ridge(
+        alpha=5.0,
+        fit_intercept=fit_intercept,
+        solver="sgd",
+        learning_rate=0.1,
+        max_iter=4,
+        batch_size=batch_size,
+        random_state=0,
+    )
+    gd_model = Ridge(
+        alpha=5.0,
+        fit_intercept=fit_intercept,
+        solver="gradient_descent",
+        learning_rate=0.1,
+        max_iter=4,
+    )
+
+    with pytest.warns(ConvergenceWarning, match="SGD did not converge"):
+        sgd_model.fit(X, y)
+    with pytest.warns(ConvergenceWarning, match="Gradient descent did not"):
+        gd_model.fit(X, y)
+
+    np.testing.assert_array_equal(sgd_model.coef_, gd_model.coef_)
+    assert sgd_model.intercept_ == gd_model.intercept_
+    assert sgd_model.n_iter_ == 4
+
+
+def test_sgd_with_batches_of_one_updates_the_weight_once_per_sample() -> None:
+    model = Ridge(
+        alpha=2.0,
+        fit_intercept=False,
+        solver="sgd",
+        learning_rate=0.25,
+        batch_size=1,
+        max_iter=1,
+    )
+
+    with pytest.warns(ConvergenceWarning, match="did not converge"):
+        model.fit([[1], [1]], [1, 1])
+
+    # The samples are identical, so the shuffle cannot matter. Each gradient is
+    # (w - 1) + 2 * w / 2 = 2w - 1. From w = 0 the first step gives 0.25, and
+    # the second, with gradient -0.5, gives 0.375.
+    np.testing.assert_allclose(model.coef_, [0.375])
+
+
+def test_sgd_with_the_same_seed_gives_identical_weights() -> None:
+    rng = np.random.default_rng(2)
+    X = rng.normal(size=(50, 3))
+    y = X @ [1.5, -2.0, 0.5] + rng.normal(scale=0.5, size=50)
+
+    first = Ridge(solver="sgd", batch_size=8, random_state=3).fit(X, y)
+    second = Ridge(solver="sgd", batch_size=8, random_state=3).fit(X, y)
+
+    np.testing.assert_array_equal(first.coef_, second.coef_)
+    assert first.intercept_ == second.intercept_
+
+
+def test_sgd_with_different_seeds_gives_different_weights_on_noisy_data() -> None:
+    rng = np.random.default_rng(2)
+    X = rng.normal(size=(50, 3))
+    y = X @ [1.5, -2.0, 0.5] + rng.normal(scale=0.5, size=50)
+
+    first = Ridge(solver="sgd", batch_size=8, random_state=3).fit(X, y)
+    second = Ridge(solver="sgd", batch_size=8, random_state=4).fit(X, y)
+
+    assert not np.array_equal(first.coef_, second.coef_)
+
+
+def test_sgd_with_a_generator_matches_the_seed_that_built_it() -> None:
+    rng = np.random.default_rng(2)
+    X = rng.normal(size=(50, 3))
+    y = X @ [1.5, -2.0, 0.5] + rng.normal(scale=0.5, size=50)
+
+    seeded = Ridge(solver="sgd", batch_size=8, random_state=3).fit(X, y)
+    generator = Ridge(
+        solver="sgd", batch_size=8, random_state=np.random.default_rng(3)
+    ).fit(X, y)
+
+    np.testing.assert_array_equal(generator.coef_, seeded.coef_)
+
+
+@pytest.mark.parametrize(
+    "fit_intercept", [True, False], ids=["intercept", "no-intercept"]
+)
+def test_sgd_on_noiseless_data_recovers_the_generating_weights(
+    fit_intercept: bool,
+) -> None:
+    rng = np.random.default_rng(2)
+    X = rng.normal(size=(200, 3))
+    intercept = 3.0 if fit_intercept else 0.0
+    y = X @ [1.5, -2.0, 0.5] + intercept
+
+    model = Ridge(
+        alpha=0.0,
+        fit_intercept=fit_intercept,
+        solver="sgd",
+        learning_rate=0.1,
+        batch_size=10,
+        tol=0.0,
+        random_state=0,
+    ).fit(X, y)
+
+    # Every sample fits exactly at the solution, so all batch gradients vanish
+    # there and the noise of SGD disappears: only rounding remains.
+    np.testing.assert_allclose(model.coef_, [1.5, -2.0, 0.5], rtol=0, atol=1e-12)
+    assert model.intercept_ == pytest.approx(intercept, abs=1e-12)
+
+
+@pytest.mark.parametrize(
+    "fit_intercept", [True, False], ids=["intercept", "no-intercept"]
+)
+def test_sgd_on_noisy_data_stays_close_to_sklearn(fit_intercept: bool) -> None:
+    rng = np.random.default_rng(2)
+    X = rng.normal(size=(200, 3))
+    y = X @ [1.5, -2.0, 0.5] + 3.0 + rng.normal(scale=0.5, size=200)
+
+    ours = Ridge(
+        alpha=5.0,
+        fit_intercept=fit_intercept,
+        solver="sgd",
+        learning_rate=0.01,
+        batch_size=10,
+        random_state=0,
+    ).fit(X, y)
+    reference = SklearnRidge(alpha=5.0, fit_intercept=fit_intercept).fit(X, y)
+
+    # A constant step keeps the weights moving around the minimum. With
+    # independent batches their standard deviation would be about
+    # sqrt(eta * var / (2 * batch)), where var is the residual variance: 0.011
+    # with an intercept (var = 0.25), more without it. Shuffling each epoch
+    # makes the noise much smaller: the observed differences are below 0.005.
+    np.testing.assert_allclose(ours.coef_, reference.coef_, rtol=0, atol=0.01)
+    assert ours.intercept_ == pytest.approx(reference.intercept_, abs=0.01)
+
+
+def test_sgd_stops_after_n_iter_no_change_epochs_without_improvement() -> None:
+    model = Ridge(solver="sgd", n_iter_no_change=3, fit_intercept=False)
+
+    model.fit([[1], [2]], [0, 0])
+
+    # The loss is 0 from the start. The first epoch has nothing to beat, so it
+    # counts as an improvement; the next three do not.
+    assert model.n_iter_ == 4
+
+
+def test_sgd_with_a_large_tol_counts_small_gains_as_no_improvement() -> None:
+    model = Ridge(solver="sgd", tol=100.0, n_iter_no_change=2, fit_intercept=False)
+
+    model.fit([[1], [2]], [1, 2])
+
+    # The loss starts below 100, so no later epoch can beat it by that much.
+    assert model.n_iter_ == 3
+
+
+def test_sgd_without_enough_epochs_warns() -> None:
+    model = Ridge(solver="sgd", max_iter=3)
+
+    message = (
+        "SGD did not converge within max_iter=3 epochs. Increase max_iter, or "
+        "lower learning_rate or tol, or scale the features."
+    )
+    with pytest.warns(ConvergenceWarning, match=re.escape(message)):
+        model.fit([[0], [1], [2], [3], [4]], [1, 3, 5, 7, 9])
+
+    assert model.n_iter_ == 3
+
+
+def test_sgd_stopping_with_a_higher_loss_warns() -> None:
+    model = Ridge(
+        alpha=1.0,
+        solver="sgd",
+        learning_rate=0.75,
+        n_iter_no_change=3,
+        fit_intercept=False,
+    )
+
+    with pytest.warns(ConvergenceWarning, match="higher loss than it started with"):
+        model.fit([[1], [2]], [1, 2])
+
+    # The curvature is (5 + alpha) / 2 = 3, so each step multiplies the
+    # distance to the minimum 5/6 by 1 - 0.75 * 3 = -1.25: the loss grows
+    # from the second epoch on. The first epoch counts as an improvement
+    # (nothing to beat yet), then three do not.
+    assert model.n_iter_ == 4
+    np.testing.assert_allclose(model.coef_, [5 / 6 * (1 - 1.25**4)])
+
+
+def test_sgd_with_a_huge_learning_rate_raises_value_error() -> None:
+    model = Ridge(solver="sgd", learning_rate=1e200)
+
+    with pytest.raises(ValueError, match="SGD diverged"):
+        model.fit([[0], [1], [2], [3], [4]], [1, 3, 5, 7, 9])
+
+
+@pytest.mark.skipif(
+    "mutmut" in sys.modules, reason="mutmut's trampoline changes the call stack"
+)
+def test_sgd_warning_points_at_the_callers_fit_line() -> None:
+    model = Ridge(solver="sgd", max_iter=1)
+
+    with pytest.warns(ConvergenceWarning) as record:
+        model.fit([[0], [1], [2], [3], [4]], [1, 3, 5, 7, 9])
+
+    assert record[0].filename == __file__
+
+
+@pytest.mark.parametrize(
+    ("params", "message"),
+    [
+        ({"learning_rate": 0.0}, "learning_rate must be > 0, got 0.0."),
+        ({"batch_size": 0}, "batch_size must be >= 1, got 0."),
+        ({"max_iter": 0}, "max_iter must be >= 1, got 0."),
+        ({"tol": -1.0}, "tol must be >= 0, got -1.0."),
+        ({"n_iter_no_change": 0}, "n_iter_no_change must be >= 1, got 0."),
+        (
+            {"random_state": "seed"},
+            "random_state must be None, an int or a numpy.random.Generator, got str.",
+        ),
+    ],
+    ids=["lr", "batch-size", "max-iter", "tol", "no-change", "random-state"],
+)
+def test_sgd_with_invalid_hyperparameter_raises_value_error(
+    params: dict[str, object], message: str
+) -> None:
+    model = Ridge(solver="sgd", **params)  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match=re.escape(message)):
+        model.fit([[1.0], [2.0]], [1.0, 2.0])
+
+
+def test_other_solvers_ignore_the_sgd_hyperparameters() -> None:
+    model = Ridge(batch_size=0, n_iter_no_change=0, random_state="x")  # type: ignore[arg-type]
+
+    model.fit([[1.0], [2.0]], [1.0, 2.0])
+
+    assert model.n_features_in_ == 1
+
+
+@pytest.mark.parametrize("solver", ["solve", "lstsq"])
+def test_refit_with_closed_form_after_sgd_clears_n_iter(solver: str) -> None:
+    model = Ridge(solver="sgd").fit([[1], [2]], [0, 0])
+    assert model.n_iter_ == 6  # one improving epoch and five without
+
+    model.set_params(solver=solver).fit([[1], [2]], [0, 0])
+
+    assert not hasattr(model, "n_iter_")
+
+
 # --- Hyperparameters --------------------------------------------------------
 
 
@@ -591,6 +892,9 @@ def test_init_without_arguments_uses_documented_defaults() -> None:
         "learning_rate": 0.01,
         "max_iter": 1000,
         "tol": 1e-6,
+        "batch_size": 32,
+        "n_iter_no_change": 5,
+        "random_state": None,
     }
 
 
@@ -620,7 +924,7 @@ def test_fit_with_zero_tol_is_accepted() -> None:
             {"solver": "svd"},
             re.escape(
                 "solver must be one of "
-                "('solve', 'lstsq', 'gradient_descent', 'lbfgs'), got 'svd'."
+                "('solve', 'lstsq', 'gradient_descent', 'lbfgs', 'sgd'), got 'svd'."
             ),
         ),
         ({"learning_rate": 0.0}, "learning_rate must be > 0"),

@@ -1,4 +1,4 @@
-"""Linear regression four ways: closed form, library solvers and by hand.
+"""Linear regression five ways: closed form, library solvers and by hand.
 
 Run with ``uv run python examples/linear_regression.py``.
 
@@ -7,10 +7,14 @@ Run with ``uv run python examples/linear_regression.py``.
    centers the data and learns only the weights.
 3. ``LinearRegression(solver="lbfgs")``: the same loss, minimized with a
    quasi-Newton method that needs no learning rate.
-4. A standalone loop below that learns the weights *and* the bias with their
+4. ``LinearRegression(solver="sgd")``: mini-batch stochastic gradient descent,
+   which updates the weights after every few samples.
+5. A standalone loop below that learns the weights *and* the bias with their
    own gradients. It is the textbook version, kept here for learning purposes.
 
-All four should recover the same line. A final section then times them,
+All but SGD recover exactly the same line. SGD with a constant step only gets
+close to it on noisy data, by an amount that shrinks with the learning rate,
+which a short section shows. A final section then times every method,
 and compares them with scikit-learn's ``LinearRegression`` when it is installed.
 """
 
@@ -82,6 +86,7 @@ def benchmark(n_samples: int, n_features: int) -> None:
             solver="gradient_descent", **gd_kwargs
         ).fit(X, y),
         "mlfs lbfgs": lambda: LinearRegression(solver="lbfgs", tol=1e-8).fit(X, y),
+        "mlfs sgd": lambda: LinearRegression(solver="sgd", random_state=0).fit(X, y),
         "by-hand GD with bias": lambda: gradient_descent_with_bias(
             X, y, tol=gd_kwargs["tol"]
         ),
@@ -101,8 +106,31 @@ def benchmark(n_samples: int, n_features: int) -> None:
         print(f"  {name:<26}{best_time(func):>10.3f}")
 
 
+def show_sgd_noise(
+    X: NDArray[np.float64], y: NDArray[np.float64], exact: NDArray[np.float64]
+) -> None:
+    """Print how close SGD gets to the closed form for several learning rates."""
+    print("\nSGD: a smaller step ends closer to the closed-form weights")
+    for learning_rate in [0.1, 0.01, 0.001]:
+        model = LinearRegression(
+            solver="sgd",
+            learning_rate=learning_rate,
+            batch_size=10,
+            max_iter=10_000,
+            # Stop only when the loss no longer improves at all, so that a small
+            # step is not cut short while it is still making slow progress.
+            tol=0.0,
+            random_state=0,
+        ).fit(X, y)
+        gap = np.abs(model.coef_ - exact).max()
+        print(
+            f"  learning_rate={learning_rate:<6} largest difference {gap:.1e} "
+            f"after {model.n_iter_} epochs"
+        )
+
+
 def main() -> None:
-    """Fit the same noisy data with all four methods and compare them."""
+    """Fit the same noisy data with all five methods and compare them."""
     rng = np.random.default_rng(0)
     true_w = np.array([1.5, -2.0, 0.5])
     true_b = 3.0
@@ -116,6 +144,9 @@ def main() -> None:
     # L-BFGS compares loss values, so it cannot reach as small a gradient norm
     # as gradient descent.
     library_lbfgs = LinearRegression(solver="lbfgs", tol=1e-9).fit(X, y)
+    library_sgd = LinearRegression(solver="sgd", batch_size=10, random_state=0).fit(
+        X, y
+    )
     w_by_hand, b_by_hand = gradient_descent_with_bias(X, y)
 
     rows = {
@@ -123,6 +154,7 @@ def main() -> None:
         "lstsq": (closed_form.coef_, closed_form.intercept_),
         "library GD": (library_gd.coef_, library_gd.intercept_),
         "library LBFGS": (library_lbfgs.coef_, library_lbfgs.intercept_),
+        "library SGD": (library_sgd.coef_, library_sgd.intercept_),
         "GD with bias": (w_by_hand, b_by_hand),
     }
     for name, (w, b) in rows.items():
@@ -133,12 +165,13 @@ def main() -> None:
         np.allclose(w, closed_form.coef_, rtol=0.0, atol=1e-8)
         for w in (library_gd.coef_, library_lbfgs.coef_, w_by_hand)
     )
-    print(f"\nAll four agree on the weights: {agree}")
+    print(f"\nAll but SGD agree on the weights: {agree}")
     print(
         f"Iterations: gradient descent {library_gd.n_iter_}, "
-        f"L-BFGS {library_lbfgs.n_iter_}"
+        f"L-BFGS {library_lbfgs.n_iter_}, SGD {library_sgd.n_iter_} epochs"
     )
     print(f"R^2 of the closed-form fit: {closed_form.score(X, y):.4f}")
+    show_sgd_noise(X, y, closed_form.coef_)
 
     for n_samples, n_features in [(100, 3), (10_000, 20), (100_000, 50)]:
         benchmark(n_samples, n_features)

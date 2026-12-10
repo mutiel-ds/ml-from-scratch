@@ -5,9 +5,9 @@ Run with ``uv run python examples/ridge.py``.
 1. How the weights shrink towards zero as ``alpha`` grows.
 2. Why ridge exists: with two almost identical features, least squares gives
    huge, unstable weights of opposite sign, while ridge stays calm.
-3. All four solvers (``"solve"``, ``"lstsq"``, ``"gradient_descent"``,
-   ``"lbfgs"``) reach the same solution, and agree with scikit-learn's
-   ``Ridge`` when installed.
+3. The solvers ``"solve"``, ``"lstsq"``, ``"gradient_descent"`` and ``"lbfgs"``
+   reach the same solution, and agree with scikit-learn's ``Ridge`` when
+   installed. ``"sgd"``, which uses a few samples per step, gets close to it.
 4. A benchmark times every solver, and scikit-learn's ``Ridge`` when it is
    installed, on problems of growing size.
 """
@@ -72,6 +72,9 @@ def compare_solvers() -> None:
             tol=1e-12,
         ),
         "lbfgs": Ridge(alpha=1.0, solver="lbfgs", tol=1e-8),
+        # The two features are almost copies, so SGD barely moves along their
+        # difference: only the sum of its weights matches the others closely.
+        "sgd": Ridge(alpha=1.0, solver="sgd", batch_size=10, random_state=0),
     }
 
     print("\nSolvers (alpha=1)")
@@ -82,7 +85,7 @@ def compare_solvers() -> None:
         )
     print(
         f"  iterations: gradient descent {solvers['gradient_descent'].n_iter_}, "
-        f"L-BFGS {solvers['lbfgs'].n_iter_}"
+        f"L-BFGS {solvers['lbfgs'].n_iter_}, SGD {solvers['sgd'].n_iter_} epochs"
     )
 
     try:
@@ -122,6 +125,7 @@ def benchmark(n_samples: int, n_features: int) -> None:
             solver="gradient_descent", learning_rate=0.1, max_iter=10_000, tol=1e-8
         ).fit(X, y),
         "mlfs lbfgs": lambda: Ridge(solver="lbfgs", tol=1e-8).fit(X, y),
+        "mlfs sgd": lambda: Ridge(solver="sgd", random_state=0).fit(X, y),
     }
     try:
         # scikit-learn is only a dev dependency, so this part is optional.

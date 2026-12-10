@@ -4,19 +4,26 @@ from typing import Literal, Self
 
 import numpy as np
 
-from mlfs._typing import ArrayLike, FloatArray
+from mlfs._typing import ArrayLike, FloatArray, NDArray, RandomState
 from mlfs.base import BaseRegressor, check_is_fitted
 from mlfs.utils._optimize import (
     check_gradient_descent_params,
     check_lbfgs_params,
+    check_sgd_params,
     gradient_descent,
     lbfgs,
+    sgd,
 )
-from mlfs.utils.validation import check_array, check_n_features, check_X_y
+from mlfs.utils.validation import (
+    check_array,
+    check_n_features,
+    check_random_state,
+    check_X_y,
+)
 
 __all__ = ["LinearRegression"]
 
-_SOLVERS = ("lstsq", "gradient_descent", "lbfgs")
+_SOLVERS = ("lstsq", "gradient_descent", "lbfgs", "sgd")
 
 
 def _gradient_from_residuals(residuals: FloatArray, X: FloatArray) -> FloatArray:
@@ -46,6 +53,22 @@ def _loss_and_gradient(
     return loss, _gradient_from_residuals(residuals, X)
 
 
+def _batch_gradient(
+    w: FloatArray, batch: NDArray[np.intp], X: FloatArray, y: FloatArray
+) -> FloatArray:
+    r"""Gradient of the loss averaged over the samples in ``batch`` only.
+
+    .. math::
+
+        \nabla_w L_B = \frac{1}{\lvert B \rvert} X_B^\top (X_B w - y_B)
+    """
+    # A batch of every sample is the data in another order. Using the data
+    # itself makes that step identical to gradient descent's, instead of
+    # equal only up to the rounding of a reordered sum.
+    rows: slice | NDArray[np.intp] = slice(None) if batch.size == len(y) else batch
+    return _gradient(w, X[rows], y[rows])
+
+
 class LinearRegression(BaseRegressor):
     r"""Ordinary least squares linear regression.
 
@@ -68,7 +91,7 @@ class LinearRegression(BaseRegressor):
     :math:`X - \bar{x}` and :math:`y - \bar{y}`, and then
     :math:`b = \bar{y} - \bar{x}^\top w`.
 
-    The two iterative solvers minimize the loss
+    The three iterative solvers minimize the loss
     :math:`\frac{1}{2n} \lVert Xw - y \rVert_2^2` (on centered data), whose
     gradient is :math:`\nabla_w = \frac{1}{n} X^\top (Xw - y)`, starting from
     :math:`w = 0`. The factor :math:`1/(2n)` does not move the minimizer, so
@@ -83,6 +106,21 @@ class LinearRegression(BaseRegressor):
       iterations. See Liu and Nocedal, "On the limited memory BFGS method for
       large scale optimization", *Mathematical Programming* 45 (1989),
       https://doi.org/10.1007/BF01589116.
+    * ``"sgd"`` is mini-batch stochastic gradient descent. Each epoch shuffles
+      the samples and takes one step per batch :math:`B` of ``batch_size`` of
+      them, using only those samples:
+
+      .. math::
+
+          w \leftarrow w - \frac{\eta}{\lvert B \rvert}
+          X_B^\top (X_B w - y_B) .
+
+      A step is much cheaper than a full-gradient one on large data. With a
+      constant :math:`\eta` and noisy data the weights never settle: they keep
+      moving around the minimum, by an amount that grows with :math:`\eta`. So
+      it does not stop on the gradient norm. The full loss is computed after
+      each epoch, and fitting ends once it has not beaten the best loss by
+      ``tol`` for ``n_iter_no_change`` epochs in a row.
 
     The closed form is exact and has nothing to tune, so it is the default. The
     iterative solvers are mainly useful for learning and comparison.
@@ -92,19 +130,33 @@ class LinearRegression(BaseRegressor):
     fit_intercept : bool, default=True
         Whether to fit an intercept. If False, the model passes through the
         origin and the data is not centered.
-    solver : {"lstsq", "gradient_descent", "lbfgs"}, default="lstsq"
-        ``"lstsq"`` solves the problem in closed form. ``"gradient_descent"``
-        and ``"lbfgs"`` solve it iteratively; see above.
+    solver : {"lstsq", "gradient_descent", "lbfgs", "sgd"}, default="lstsq"
+        ``"lstsq"`` solves the problem in closed form. The others solve it
+        iteratively; see above.
     learning_rate : float, default=0.01
-        Step size :math:`\eta` of gradient descent. Ignored by the other
-        solvers.
+        Step size :math:`\eta` of ``"gradient_descent"`` and ``"sgd"``. Ignored
+        by the other solvers.
     max_iter : int, default=1000
-        Maximum number of iterations of the iterative solvers. Ignored by
-        ``"lstsq"``.
+        Maximum number of iterations of the iterative solvers (epochs for
+        ``"sgd"``). Ignored by ``"lstsq"``.
     tol : float, default=1e-6
-        The iterative solvers stop when the norm of the gradient falls below
-        this value. Ignored by ``"lstsq"``. ``"lbfgs"`` compares loss values,
-        so on noisy data a ``tol`` much below ``1e-8`` may be out of reach.
+        ``"gradient_descent"`` and ``"lbfgs"`` stop when the norm of the
+        gradient falls below this value. ``"lbfgs"`` compares loss values, so
+        on noisy data a ``tol`` much below ``1e-8`` may be out of reach.
+        For ``"sgd"`` it is instead the smallest decrease of the loss that
+        counts as an improvement. A small ``learning_rate`` makes slow
+        progress, so with it a large ``tol`` can stop fitting well before the
+        minimum. Ignored by ``"lstsq"``.
+    batch_size : int, default=32
+        Samples per update of ``"sgd"``; values above the number of samples
+        use all of them. Ignored by the other solvers.
+    n_iter_no_change : int, default=5
+        ``"sgd"`` stops after this many epochs in a row without improvement.
+        Ignored by the other solvers.
+    random_state : int, numpy.random.Generator or None, default=None
+        Shuffles the samples in ``"sgd"``. An int makes ``fit`` reproducible; a
+        ``Generator`` is advanced by every fit; ``None`` differs on every call.
+        Ignored by the other solvers.
 
     Attributes
     ----------
@@ -115,8 +167,8 @@ class LinearRegression(BaseRegressor):
     n_features_in_ : int
         Number of features seen during ``fit``.
     n_iter_ : int
-        Number of iterations run. Only set by ``solver="gradient_descent"``
-        and ``solver="lbfgs"``.
+        Number of iterations run (epochs for ``"sgd"``). Only set by
+        ``solver="gradient_descent"``, ``"lbfgs"`` and ``"sgd"``.
 
     Examples
     --------
@@ -134,16 +186,22 @@ class LinearRegression(BaseRegressor):
     def __init__(
         self,
         fit_intercept: bool = True,
-        solver: Literal["lstsq", "gradient_descent", "lbfgs"] = "lstsq",
+        solver: Literal["lstsq", "gradient_descent", "lbfgs", "sgd"] = "lstsq",
         learning_rate: float = 0.01,
         max_iter: int = 1000,
         tol: float = 1e-6,
+        batch_size: int = 32,
+        n_iter_no_change: int = 5,
+        random_state: RandomState = None,
     ) -> None:
         self.fit_intercept = fit_intercept
         self.solver = solver
         self.learning_rate = learning_rate
         self.max_iter = max_iter
         self.tol = tol
+        self.batch_size = batch_size
+        self.n_iter_no_change = n_iter_no_change
+        self.random_state = random_state
 
     def _check_params(self) -> None:
         """Raise ``ValueError`` if a hyperparameter has an invalid value."""
@@ -151,6 +209,14 @@ class LinearRegression(BaseRegressor):
             raise ValueError(f"solver must be one of {_SOLVERS}, got {self.solver!r}.")
         if self.solver == "lbfgs":
             check_lbfgs_params(self.max_iter, self.tol)
+        elif self.solver == "sgd":
+            check_sgd_params(
+                self.learning_rate,
+                self.batch_size,
+                self.max_iter,
+                self.tol,
+                self.n_iter_no_change,
+            )
         else:
             check_gradient_descent_params(self.learning_rate, self.max_iter, self.tol)
 
@@ -172,15 +238,16 @@ class LinearRegression(BaseRegressor):
         Raises
         ------
         ValueError
-            If a hyperparameter or the data is invalid, if gradient descent
-            diverges, or if the values are too large for ``"lbfgs"`` to
+            If a hyperparameter or the data is invalid, if gradient descent or
+            SGD diverges, or if the values are too large for ``"lbfgs"`` to
             evaluate the loss.
 
         Warns
         -----
         ConvergenceWarning
-            If ``max_iter`` iterations were not enough to reach ``tol``, or if
-            the L-BFGS line search can no longer lower the loss.
+            If ``max_iter`` iterations (epochs for ``"sgd"``) were not enough
+            to stop, if the L-BFGS line search can no longer lower the loss, or
+            if SGD stopped with a higher loss than it started with.
         """
         self._check_params()
         X_checked, y_checked = check_X_y(X, y)
@@ -211,6 +278,19 @@ class LinearRegression(BaseRegressor):
                 np.zeros(X_centered.shape[1]),
                 max_iter=self.max_iter,
                 tol=self.tol,
+            )
+        elif self.solver == "sgd":
+            coef, self.n_iter_ = sgd(
+                lambda w: _loss_and_gradient(w, X_centered, y_centered)[0],
+                lambda w, batch: _batch_gradient(w, batch, X_centered, y_centered),
+                np.zeros(X_centered.shape[1]),
+                X_centered.shape[0],
+                learning_rate=self.learning_rate,
+                batch_size=self.batch_size,
+                max_iter=self.max_iter,
+                tol=self.tol,
+                n_iter_no_change=self.n_iter_no_change,
+                rng=check_random_state(self.random_state),
             )
         else:
             coef, self.n_iter_ = gradient_descent(

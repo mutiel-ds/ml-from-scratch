@@ -4,19 +4,26 @@ from typing import Literal, Self
 
 import numpy as np
 
-from mlfs._typing import ArrayLike, FloatArray
+from mlfs._typing import ArrayLike, FloatArray, NDArray, RandomState
 from mlfs.base import BaseRegressor, check_is_fitted
 from mlfs.utils._optimize import (
     check_gradient_descent_params,
     check_lbfgs_params,
+    check_sgd_params,
     gradient_descent,
     lbfgs,
+    sgd,
 )
-from mlfs.utils.validation import check_array, check_n_features, check_X_y
+from mlfs.utils.validation import (
+    check_array,
+    check_n_features,
+    check_random_state,
+    check_X_y,
+)
 
 __all__ = ["Ridge"]
 
-_SOLVERS = ("solve", "lstsq", "gradient_descent", "lbfgs")
+_SOLVERS = ("solve", "lstsq", "gradient_descent", "lbfgs", "sgd")
 
 
 def _gradient_from_residuals(
@@ -56,6 +63,33 @@ def _loss_and_gradient(
     return loss, _gradient_from_residuals(w, residuals, X, alpha=alpha)
 
 
+def _batch_gradient(
+    w: FloatArray,
+    batch: NDArray[np.intp],
+    X: FloatArray,
+    y: FloatArray,
+    *,
+    alpha: float,
+) -> FloatArray:
+    r"""Gradient of the loss with the data term averaged over ``batch`` only.
+
+    .. math::
+
+        \nabla_w L_B = \frac{1}{\lvert B \rvert} X_B^\top (X_B w - y_B)
+        + \frac{\alpha}{n} w
+
+    The penalty is not a per-sample term, so it keeps the :math:`1/n` of the
+    whole data set: an epoch then penalizes as much as a full-gradient step.
+    """
+    # A batch of every sample is the data in another order. Using the data
+    # itself makes that step identical to gradient descent's, instead of
+    # equal only up to the rounding of a reordered sum.
+    rows: slice | NDArray[np.intp] = slice(None) if batch.size == len(y) else batch
+    # _gradient divides alpha by the batch size; scaling it by |B| / n turns
+    # that into alpha / n.
+    return _gradient(w, X[rows], y[rows], alpha=alpha * (batch.size / len(y)))
+
+
 class Ridge(BaseRegressor):
     r"""Linear least squares with L2 regularization (ridge regression).
 
@@ -88,7 +122,7 @@ class Ridge(BaseRegressor):
     solution is multiplied by :math:`\sigma_i^2 / (\sigma_i^2 + \alpha)`, so
     directions with small singular values are shrunk the most.
 
-    Four solvers are available. None of them inverts a matrix explicitly.
+    Five solvers are available. None of them inverts a matrix explicitly.
 
     * ``"solve"`` solves the regularized normal equation with
       ``numpy.linalg.solve``. It is fast, but forming :math:`X_c^\top X_c`
@@ -118,6 +152,22 @@ class Ridge(BaseRegressor):
       "On the limited memory BFGS method for large scale optimization",
       *Mathematical Programming* 45 (1989),
       https://doi.org/10.1007/BF01589116.
+    * ``"sgd"`` minimizes the same loss by mini-batch stochastic gradient
+      descent. Each epoch shuffles the samples and takes one step per batch
+      :math:`B` of ``batch_size`` of them:
+
+      .. math::
+
+          w \leftarrow w - \eta \left(
+          \frac{1}{\lvert B \rvert} X_B^\top (X_B w - y_B)
+          + \frac{\alpha}{n} w \right) .
+
+      A step is much cheaper than a full-gradient one on large data. With a
+      constant :math:`\eta` and noisy data the weights never settle: they keep
+      moving around the minimum, by an amount that grows with :math:`\eta`. So
+      it does not stop on the gradient norm. The full loss is computed after
+      each epoch, and fitting ends once it has not beaten the best loss by
+      ``tol`` for ``n_iter_no_change`` epochs in a row.
 
     The closed-form solvers are exact and have nothing to tune, so one of them
     is the default. The iterative solvers are mainly useful for learning and
@@ -131,18 +181,35 @@ class Ridge(BaseRegressor):
     fit_intercept : bool, default=True
         Whether to fit an intercept. If False, the model passes through the
         origin and the data is not centered.
-    solver : {"solve", "lstsq", "gradient_descent", "lbfgs"}, default="solve"
+    solver : {"solve", "lstsq", "gradient_descent", "lbfgs", "sgd"}, \
+            default="solve"
         How the weights are computed; see above.
     learning_rate : float, default=0.01
-        Step size of gradient descent. Ignored by the other solvers.
+        Step size of ``"gradient_descent"`` and ``"sgd"``. Ignored by the other
+        solvers.
     max_iter : int, default=1000
         Maximum number of iterations of ``"gradient_descent"`` and
-        ``"lbfgs"``. Ignored by the closed-form solvers.
+        ``"lbfgs"``, or of epochs of ``"sgd"``. Ignored by the closed-form
+        solvers.
     tol : float, default=1e-6
-        The iterative solvers stop when the norm of the gradient falls below
-        this value. Ignored by the closed-form solvers. ``"lbfgs"`` compares
-        loss values, so on noisy data a ``tol`` much below ``1e-8`` may be out
-        of reach.
+        ``"gradient_descent"`` and ``"lbfgs"`` stop when the norm of the
+        gradient falls below this value. ``"lbfgs"`` compares loss values, so
+        on noisy data a ``tol`` much below ``1e-8`` may be out of reach.
+        For ``"sgd"`` it is instead the smallest decrease of the loss that
+        counts as an improvement. A small ``learning_rate`` makes slow
+        progress, so with it a large ``tol`` can stop fitting well before the
+        minimum.
+        Ignored by the closed-form solvers.
+    batch_size : int, default=32
+        Samples per update of ``"sgd"``; values above the number of samples
+        use all of them. Ignored by the other solvers.
+    n_iter_no_change : int, default=5
+        ``"sgd"`` stops after this many epochs in a row without improvement.
+        Ignored by the other solvers.
+    random_state : int, numpy.random.Generator or None, default=None
+        Shuffles the samples in ``"sgd"``. An int makes ``fit`` reproducible; a
+        ``Generator`` is advanced by every fit; ``None`` differs on every call.
+        Ignored by the other solvers.
 
     Attributes
     ----------
@@ -153,8 +220,8 @@ class Ridge(BaseRegressor):
     n_features_in_ : int
         Number of features seen during ``fit``.
     n_iter_ : int
-        Number of iterations run. Only set by ``solver="gradient_descent"``
-        and ``solver="lbfgs"``.
+        Number of iterations run (epochs for ``"sgd"``). Only set by
+        ``solver="gradient_descent"``, ``"lbfgs"`` and ``"sgd"``.
 
     Examples
     --------
@@ -177,10 +244,13 @@ class Ridge(BaseRegressor):
         self,
         alpha: float = 1.0,
         fit_intercept: bool = True,
-        solver: Literal["solve", "lstsq", "gradient_descent", "lbfgs"] = "solve",
+        solver: Literal["solve", "lstsq", "gradient_descent", "lbfgs", "sgd"] = "solve",
         learning_rate: float = 0.01,
         max_iter: int = 1000,
         tol: float = 1e-6,
+        batch_size: int = 32,
+        n_iter_no_change: int = 5,
+        random_state: RandomState = None,
     ) -> None:
         self.alpha = alpha
         self.fit_intercept = fit_intercept
@@ -188,6 +258,9 @@ class Ridge(BaseRegressor):
         self.learning_rate = learning_rate
         self.max_iter = max_iter
         self.tol = tol
+        self.batch_size = batch_size
+        self.n_iter_no_change = n_iter_no_change
+        self.random_state = random_state
 
     def _check_params(self) -> None:
         """Raise ``ValueError`` if a hyperparameter has an invalid value."""
@@ -199,6 +272,14 @@ class Ridge(BaseRegressor):
             raise ValueError(f"solver must be one of {_SOLVERS}, got {self.solver!r}.")
         if self.solver == "lbfgs":
             check_lbfgs_params(self.max_iter, self.tol)
+        elif self.solver == "sgd":
+            check_sgd_params(
+                self.learning_rate,
+                self.batch_size,
+                self.max_iter,
+                self.tol,
+                self.n_iter_no_change,
+            )
         else:
             check_gradient_descent_params(self.learning_rate, self.max_iter, self.tol)
 
@@ -250,14 +331,15 @@ class Ridge(BaseRegressor):
         ValueError
             If a hyperparameter or the data is invalid, if the normal equation
             is singular (``solver="solve"`` with ``alpha=0`` and collinear
-            features), if gradient descent diverges, or if the values are too
-            large for ``"lbfgs"`` to evaluate the loss.
+            features), if gradient descent or SGD diverges, or if the values
+            are too large for ``"lbfgs"`` to evaluate the loss.
 
         Warns
         -----
         ConvergenceWarning
-            If ``max_iter`` iterations were not enough to reach ``tol``, or if
-            the L-BFGS line search can no longer lower the loss.
+            If ``max_iter`` iterations (epochs for ``"sgd"``) were not enough
+            to stop, if the L-BFGS line search can no longer lower the loss, or
+            if SGD stopped with a higher loss than it started with.
         """
         self._check_params()
         X_checked, y_checked = check_X_y(X, y)
@@ -283,6 +365,23 @@ class Ridge(BaseRegressor):
                 np.zeros(X_centered.shape[1]),
                 max_iter=self.max_iter,
                 tol=self.tol,
+            )
+        elif self.solver == "sgd":
+            coef, self.n_iter_ = sgd(
+                lambda w: _loss_and_gradient(
+                    w, X_centered, y_centered, alpha=self.alpha
+                )[0],
+                lambda w, batch: _batch_gradient(
+                    w, batch, X_centered, y_centered, alpha=self.alpha
+                ),
+                np.zeros(X_centered.shape[1]),
+                X_centered.shape[0],
+                learning_rate=self.learning_rate,
+                batch_size=self.batch_size,
+                max_iter=self.max_iter,
+                tol=self.tol,
+                n_iter_no_change=self.n_iter_no_change,
+                rng=check_random_state(self.random_state),
             )
         elif self.solver == "gradient_descent":
             coef, self.n_iter_ = gradient_descent(
