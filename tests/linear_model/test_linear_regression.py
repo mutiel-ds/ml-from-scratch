@@ -167,6 +167,20 @@ def test_fit_shifting_targets_shifts_only_the_intercept(
     assert shifted.intercept_ == pytest.approx(base.intercept_ + d, abs=_ATOL)
 
 
+def test_fit_with_a_large_target_offset_keeps_the_weights_precise() -> None:
+    # y lies exactly on a plane 1e9 above the origin. Centering y removes the
+    # offset before solving; without it, the solver works with values near
+    # 1e9 whose rounding error (about 1e9 * 2.2e-16 = 2e-7 each) leaks into
+    # the weights, about 100 times more than with centering (about 3e-9).
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(50, 3))
+    w = np.array([1.0, -2.0, 0.5])
+
+    model = LinearRegression().fit(X, X @ w + 1e9)
+
+    np.testing.assert_allclose(model.coef_, w, rtol=0, atol=3e-8)
+
+
 @given(w=_weights, b=_bounded)
 def test_fit_on_exact_linear_data_recovers_generating_parameters(
     w: FloatArray, b: float

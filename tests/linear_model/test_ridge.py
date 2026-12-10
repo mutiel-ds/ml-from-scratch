@@ -242,6 +242,21 @@ def test_fit_shifting_targets_shifts_only_the_intercept(
     assert shifted.intercept_ == pytest.approx(base.intercept_ + d, abs=_ATOL)
 
 
+def test_fit_with_a_large_target_offset_keeps_the_weights_precise() -> None:
+    # The intercept is not penalized, so adding 1e9 to y must leave the
+    # weights unchanged. Centering y removes the offset before solving;
+    # without it, rounding errors of values near 1e9 (about 2e-7 each) leak
+    # into the weights, about 100 times more than with centering.
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(50, 3))
+    y = X @ np.array([1.0, -2.0, 0.5])
+    base = Ridge(alpha=1.0).fit(X, y)
+
+    shifted = Ridge(alpha=1.0).fit(X, y + 1e9)
+
+    np.testing.assert_allclose(shifted.coef_, base.coef_, rtol=0, atol=3e-8)
+
+
 @given(y=_targets, alpha=_alphas)
 def test_fit_solve_and_lstsq_agree(y: FloatArray, alpha: float) -> None:
     via_solve = Ridge(alpha=alpha, solver="solve").fit(_X_FIXED, y)
