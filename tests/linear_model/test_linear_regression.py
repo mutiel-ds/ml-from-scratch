@@ -8,11 +8,13 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 from hypothesis.extra import numpy as hnp
+from scipy.optimize import approx_fprime
 from sklearn.linear_model import LinearRegression as SklearnLinearRegression
 
 from mlfs._typing import FloatArray
 from mlfs.exceptions import ConvergenceWarning, NotFittedError
 from mlfs.linear_model import LinearRegression
+from mlfs.linear_model._linear_regression import _gradient, _loss_and_gradient
 from mlfs.utils.estimator_checks import check_estimator
 
 # --- Contract ---------------------------------------------------------------
@@ -26,8 +28,10 @@ from mlfs.utils.estimator_checks import check_estimator
         LinearRegression(
             solver="gradient_descent", learning_rate=0.1, max_iter=5000, tol=1e-8
         ),
+        LinearRegression(solver="lbfgs"),
+        LinearRegression(solver="lbfgs", fit_intercept=False),
     ],
-    ids=["defaults", "no-intercept", "gradient-descent"],
+    ids=["defaults", "no-intercept", "gradient-descent", "lbfgs", "lbfgs-no-int"],
 )
 def test_linear_regression_satisfies_estimator_contract(
     estimator: LinearRegression,
@@ -360,6 +364,156 @@ def test_fit_with_lstsq_solver_does_not_set_n_iter() -> None:
     assert not hasattr(model, "n_iter_")
 
 
+# --- L-BFGS -----------------------------------------------------------------
+
+
+def test_loss_and_gradient_on_two_samples_returns_hand_computed_values() -> None:
+    X = np.array([[1.0], [2.0]])
+    y = np.array([1.0, 2.0])
+
+    loss, gradient = _loss_and_gradient(np.array([0.25]), X, y)
+
+    # residuals = [0.25 - 1, 0.5 - 2] = [-0.75, -1.5]
+    # loss = (0.5625 + 2.25) / (2 * 2) = 0.703125
+    # gradient = (1*(-0.75) + 2*(-1.5)) / 2 = -1.875
+    assert loss == pytest.approx(0.703125)
+    np.testing.assert_allclose(gradient, [-1.875])
+
+
+def test_gradient_matches_finite_differences_of_the_loss() -> None:
+    rng = np.random.default_rng(4)
+    X = rng.normal(size=(20, 3))
+    y = rng.normal(size=20)
+    w = rng.normal(size=3)
+
+    gradient = _gradient(w, X, y)
+    numeric = approx_fprime(w, lambda v: _loss_and_gradient(v, X, y)[0])
+
+    # Forward differences with a step of about 1.5e-8 are only accurate to
+    # roughly 1e-7.
+    np.testing.assert_allclose(gradient, numeric, atol=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("fit_intercept", "coef", "intercept"),
+    # With the intercept: y = 2x + 1. Without it: w = Σxy / Σx² = 70/30.
+    [(True, 2.0, 1.0), (False, 7.0 / 3.0, 0.0)],
+    ids=["intercept", "no-intercept"],
+)
+def test_lbfgs_on_exact_line_recovers_the_least_squares_line(
+    fit_intercept: bool, coef: float, intercept: float
+) -> None:
+    X = [[0], [1], [2], [3], [4]]
+    y = [1, 3, 5, 7, 9]  # y = 2x + 1
+
+    model = LinearRegression(
+        solver="lbfgs", fit_intercept=fit_intercept, tol=1e-10
+    ).fit(X, y)
+
+    # A gradient below 1e-10 bounds the weight error by 1e-10 / lambda_min,
+    # and lambda_min is 2 (centered) or 6 (not centered).
+    np.testing.assert_allclose(model.coef_, [coef], atol=1e-10)
+    assert model.intercept_ == pytest.approx(intercept, abs=1e-10)
+
+
+@pytest.mark.parametrize(
+    "reference_class",
+    [LinearRegression, SklearnLinearRegression],
+    ids=["lstsq", "sklearn"],
+)
+@pytest.mark.parametrize(
+    "fit_intercept", [True, False], ids=["intercept", "no-intercept"]
+)
+def test_lbfgs_matches_closed_form_on_noisy_data(
+    fit_intercept: bool,
+    reference_class: type[LinearRegression] | type[SklearnLinearRegression],
+) -> None:
+    rng = np.random.default_rng(2)
+    X = rng.normal(size=(50, 3))
+    y = X @ [1.5, -2.0, 0.5] + 3.0 + rng.normal(scale=0.5, size=50)
+
+    ours = LinearRegression(fit_intercept=fit_intercept, solver="lbfgs", tol=1e-10).fit(
+        X, y
+    )
+    reference = reference_class(fit_intercept=fit_intercept).fit(X, y)
+
+    # The loss is quadratic, so a gradient below tol = 1e-10 bounds the weight
+    # error by tol / lambda_min, with lambda_min about 0.79 here: below 2e-10.
+    np.testing.assert_allclose(ours.coef_, reference.coef_, atol=2e-10)
+    assert ours.intercept_ == pytest.approx(reference.intercept_, abs=2e-10)
+
+
+def test_lbfgs_with_gradient_below_tol_at_zero_does_not_move() -> None:
+    model = LinearRegression(solver="lbfgs", tol=3.0, fit_intercept=False).fit(
+        [[1], [2]], [1, 2]
+    )
+
+    # gradient at w = 0 is -(1*1 + 2*2) / 2 = -2.5, already below tol = 3
+    np.testing.assert_array_equal(model.coef_, [0.0])
+    assert model.n_iter_ == 0
+
+
+def test_lbfgs_ignores_the_learning_rate() -> None:
+    model = LinearRegression(solver="lbfgs", learning_rate=0.0, fit_intercept=False)
+
+    model.fit([[1], [2]], [1, 2])
+
+    np.testing.assert_allclose(model.coef_, [1.0])
+
+
+def test_lbfgs_without_enough_iterations_warns() -> None:
+    model = LinearRegression(solver="lbfgs", max_iter=1)
+
+    message = (
+        "L-BFGS did not converge within max_iter=1 iterations. "
+        "Increase max_iter or scale the features."
+    )
+    with pytest.warns(ConvergenceWarning, match=re.escape(message)):
+        model.fit([[0], [1], [2], [3], [4]], [1, 3, 5, 7, 9])
+
+    assert model.n_iter_ == 1
+
+
+@pytest.mark.skipif(
+    "mutmut" in sys.modules, reason="mutmut's trampoline changes the call stack"
+)
+def test_lbfgs_warning_points_at_the_callers_fit_line() -> None:
+    model = LinearRegression(solver="lbfgs", max_iter=1)
+
+    with pytest.warns(ConvergenceWarning) as record:
+        model.fit([[0], [1], [2], [3], [4]], [1, 3, 5, 7, 9])
+
+    assert record[0].filename == __file__
+
+
+def test_refit_with_lstsq_after_lbfgs_clears_n_iter() -> None:
+    X = [[1], [2]]
+    y = [0, 0]
+    model = LinearRegression(solver="lbfgs").fit(X, y)
+    assert model.n_iter_ == 0
+
+    model.set_params(solver="lstsq").fit(X, y)
+
+    assert not hasattr(model, "n_iter_")
+
+
+@pytest.mark.parametrize(
+    ("params", "message"),
+    [
+        ({"max_iter": 0}, "max_iter must be >= 1, got 0."),
+        ({"tol": -1.0}, "tol must be >= 0, got -1.0."),
+    ],
+    ids=["max-iter", "tol"],
+)
+def test_lbfgs_with_invalid_hyperparameter_raises_value_error(
+    params: dict[str, object], message: str
+) -> None:
+    model = LinearRegression(solver="lbfgs", **params)  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match=re.escape(message)):
+        model.fit([[1.0], [2.0]], [1.0, 2.0])
+
+
 # --- Hyperparameters --------------------------------------------------------
 
 
@@ -388,7 +542,13 @@ def test_fit_with_zero_tol_is_accepted() -> None:
 @pytest.mark.parametrize(
     ("params", "message"),
     [
-        ({"solver": "svd"}, "solver must be one of"),
+        (
+            {"solver": "svd"},
+            re.escape(
+                "solver must be one of ('lstsq', 'gradient_descent', 'lbfgs'), "
+                "got 'svd'."
+            ),
+        ),
         ({"learning_rate": 0.0}, "learning_rate must be > 0"),
         ({"max_iter": 0}, "max_iter must be >= 1"),
         ({"tol": -1.0}, "tol must be >= 0"),
