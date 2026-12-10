@@ -140,7 +140,9 @@ Mutation testing so far:
   and c2 tests inside the line search, and a bracket wider than 1 in the
   interpolation). With SGD, 424 of 462 killed; a divergence test whose single
   long epoch reaches `inf - inf` then killed SGD's two `invalid="ignore"`
-  mutants. The remaining survivors are equivalent or out of reach of a test:
+  mutants. After the solver checks began rejecting NaN and infinite values,
+  435 of 471 killed, including every new `isfinite` mutant. The 36 survivors
+  are equivalent or out of reach of a test:
   - `stacklevel` mutants: the tests that check where a warning points are
     skipped under mutmut, whose wrapper adds a stack frame;
   - `strict=` in `zip` over lists that always have the same length;
@@ -154,6 +156,9 @@ Mutation testing so far:
   - the starting value of SGD's no-improvement counter, which the first
     epoch always resets because any finite loss beats the initial best of
     `inf`.
+- `mlfs.linear_model*` with the SGD solver: 982 of 989 killed, every SGD
+  mutant included. The 7 survivors are the equivalent ones listed below for
+  each module.
 - `mlfs.linear_model._logistic_regression*` (with the L-BFGS solver): 403 of
   408 killed (399 before two tests that shift the softmax and the log-sum-exp
   by each row's largest score, not the whole array's, which gives NaN or
@@ -201,5 +206,4 @@ data in its original order, so SGD with one batch per epoch matches gradient
 descent exactly. Its stopping rule follows scikit-learn: `tol` is the smallest
 drop of the full loss that counts as an improvement, not a gradient norm,
 because with a constant step the weights keep moving around the minimum on
-noisy data. The mutation results for the linear models above predate SGD and
-need a re-run.
+noisy data.
