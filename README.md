@@ -61,12 +61,12 @@ print(r2_score(y, model.predict(X)))  # 1.0
 ```
 
 [`examples/linear_regression.py`](examples/linear_regression.py) compares the
-closed-form solver, gradient descent and a by-hand implementation, and times
-them against scikit-learn.
+closed-form solver, gradient descent, L-BFGS and a by-hand implementation, and
+times them against scikit-learn.
 
 [`examples/ridge.py`](examples/ridge.py) shows how ridge shrinks the weights,
-why it stays stable with nearly collinear features, and benchmarks its three
-solvers.
+why it stays stable with nearly collinear features, and benchmarks its four
+solvers (`solve`, augmented `lstsq`, gradient descent and L-BFGS).
 
 [`examples/logistic_regression.py`](examples/logistic_regression.py) classifies
 string labels with two and three classes (softmax), shows the effect of

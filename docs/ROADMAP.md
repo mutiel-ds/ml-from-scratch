@@ -91,6 +91,8 @@ Notes:
 - Iterative solvers use the shared `gradient_descent` and
   `check_gradient_descent_params` in `mlfs.utils._optimize` (extracted from
   `LinearRegression` and `Ridge`); each estimator supplies only its gradient.
+  In Phase 3 the same estimators, and `LogisticRegression`, also offer the
+  shared `lbfgs`, which takes the loss and its gradient.
 - Sessions sharing a subpackage (`linear_model`) only conflict on its
   `__init__.py` exports; the coordinator resolves those when merging.
 
@@ -104,7 +106,7 @@ estimator.
 | `log_loss` metric (the loss value that second-order and quasi-Newton solvers need) | `mlfs.metrics` | Done |
 | L-BFGS with a strong Wolfe line search as a shared solver (`lbfgs`, `check_lbfgs_params`), tested against SciPy | `mlfs.utils._optimize` | Done |
 | L-BFGS offered in `LogisticRegression` through a `solver` hyperparameter (`"lbfgs"`, the default, or `"gradient_descent"`) | `mlfs.linear_model` | Done |
-| L-BFGS for the other iterative estimators (`LinearRegression` and `Ridge` gradient-descent solvers) | `mlfs.linear_model` | Planned |
+| L-BFGS offered in `LinearRegression` and `Ridge` through `solver="lbfgs"`; the closed-form solvers stay the defaults | `mlfs.linear_model` | Done |
 | Mini-batch stochastic gradient descent with `random_state` | `mlfs.utils._optimize` | Planned |
 | Standardization transformer (`StandardScaler`) | `mlfs.preprocessing` | Done |
 | One-vs-rest wrapper for any binary classifier | `mlfs.multiclass` | Done |
