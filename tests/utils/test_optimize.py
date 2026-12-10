@@ -19,6 +19,12 @@ from mlfs.utils._optimize import (
     lbfgs,
 )
 
+
+def _exactly(message: str) -> str:
+    """Pattern that matches the whole message and nothing else."""
+    return "^" + re.escape(message) + "$"
+
+
 # Hand-checkable loss used throughout: L(theta) = 1/2 * (theta - 3)^2, so the
 # gradient is theta - 3 and the minimum is theta = 3.
 
@@ -122,7 +128,7 @@ def test_gradient_descent_without_enough_iterations_warns() -> None:
         "Gradient descent did not converge within max_iter=2 iterations. "
         "Increase max_iter or learning_rate, or scale the features."
     )
-    with pytest.warns(ConvergenceWarning, match=re.escape(message)):
+    with pytest.warns(ConvergenceWarning, match=_exactly(message)):
         gradient_descent(
             _gradient_towards_three,
             np.zeros(1),
@@ -139,7 +145,7 @@ def test_gradient_descent_with_too_large_learning_rate_raises_value_error() -> N
         "Gradient descent diverged: the weights are not finite. "
         "Use a smaller learning_rate or scale the features."
     )
-    with pytest.raises(ValueError, match=re.escape(message)):
+    with pytest.raises(ValueError, match=_exactly(message)):
         gradient_descent(
             _gradient_towards_three,
             np.zeros(1),
@@ -195,7 +201,7 @@ def test_gradient_descent_warning_points_at_the_line_that_called_fit() -> None:
 def test_check_gradient_descent_params_with_invalid_value_raises_value_error(
     params: dict[str, float], message: str
 ) -> None:
-    with pytest.raises(ValueError, match=re.escape(message)):
+    with pytest.raises(ValueError, match=_exactly(message)):
         check_gradient_descent_params(**params)  # type: ignore[arg-type]
 
 
@@ -312,14 +318,57 @@ def test_lbfgs_drops_a_step_without_usable_curvature() -> None:
     # The pair is not stored, so the next direction is steepest descent,
     # (0, -K), along which the loss falls linearly without end: the line
     # search fails and reports the gradient norm K = 1e8.
-    message = "the line search found no step that lowers the loss enough " + (
-        "(gradient norm 1e+08)"
+    message = (
+        "L-BFGS stopped early: the line search found no step that lowers the "
+        "loss enough (gradient norm 1e+08). The loss is usually flat to machine "
+        "precision here; use a larger tol or scale the features."
     )
-    with pytest.warns(ConvergenceWarning, match=re.escape(message)):
+    with pytest.warns(ConvergenceWarning, match=_exactly(message)):
         params, n_iter = lbfgs(_saddle, np.array([1.0, 0.0]), max_iter=10, tol=1e-6)
 
     np.testing.assert_array_equal(params, [0.0, 0.0])
     assert n_iter == 1
+
+
+def _quartic(theta: FloatArray) -> tuple[float, FloatArray]:
+    # L(theta) = theta^4 / 4, gradient theta^3
+    return float(np.sum(theta**4) / 4.0), theta**3
+
+
+def test_lbfgs_first_step_has_length_one_when_the_gradient_is_small() -> None:
+    # gradient 0.5^3 = 0.125 at 0.5: a first step of length 1 (not 1 / 0.125)
+    # reaches 0.375, which satisfies both Wolfe conditions
+    with pytest.warns(ConvergenceWarning):
+        params, _ = lbfgs(_quartic, np.array([0.5]), max_iter=1, tol=1e-6)
+
+    np.testing.assert_allclose(params, [0.375])
+
+
+def test_lbfgs_takes_the_secant_step_once_it_has_curvature() -> None:
+    # From 2 (gradient 8) the first step has length 1, to theta = 1 (gradient
+    # 1). The pair s = -1, y = 1 - 8 = -7 gives the inverse Hessian 1/7, so the
+    # second step tries -1/7 at unit length: theta = 6/7, which satisfies both
+    # Wolfe conditions and is accepted.
+    with pytest.warns(ConvergenceWarning):
+        params, n_iter = lbfgs(_quartic, np.array([2.0]), max_iter=2, tol=1e-6)
+
+    np.testing.assert_allclose(params, [6.0 / 7.0])
+    assert n_iter == 2
+
+
+def _loss_with_overflow(theta: FloatArray) -> tuple[float, FloatArray]:
+    # L(theta) = exp(theta) - theta: minimum at 0, overflows above about 709
+    return float(np.sum(np.exp(theta) - theta)), np.exp(theta) - 1.0
+
+
+def test_lbfgs_rejects_trial_steps_whose_loss_overflows() -> None:
+    # From -3000 the slope is almost exactly -1, so the line search keeps
+    # doubling the step until theta passes 709 and exp overflows to inf. NumPy
+    # warns about that overflow, which filterwarnings = ["error"] would turn
+    # into a failure if lbfgs did not silence it.
+    params, _ = lbfgs(_loss_with_overflow, np.array([-3000.0]), max_iter=100, tol=1e-8)
+
+    np.testing.assert_allclose(params, [0.0], atol=1e-8)
 
 
 # --- lbfgs: reference --------------------------------------------------------
@@ -371,7 +420,7 @@ def test_lbfgs_without_enough_iterations_warns() -> None:
         "L-BFGS did not converge within max_iter=1 iterations. "
         "Increase max_iter or scale the features."
     )
-    with pytest.warns(ConvergenceWarning, match=re.escape(message)):
+    with pytest.warns(ConvergenceWarning, match=_exactly(message)):
         lbfgs(_loss_towards_three, np.zeros(1), max_iter=1, tol=1e-6)
 
 
@@ -400,7 +449,7 @@ def test_lbfgs_when_the_line_search_fails_warns_and_returns_the_last_step(
         "loss enough (gradient norm 1). The loss is usually flat to machine "
         "precision here; use a larger tol or scale the features."
     )
-    with pytest.warns(ConvergenceWarning, match=re.escape(message)):
+    with pytest.warns(ConvergenceWarning, match=_exactly(message)):
         params, n_iter = lbfgs(loss_and_gradient, np.zeros(1), max_iter=10, tol=1e-6)
 
     # no step was accepted, so the parameters are where they started
@@ -417,7 +466,7 @@ def test_lbfgs_with_non_finite_start_raises_value_error(
     loss: float, gradient: FloatArray
 ) -> None:
     message = "The loss or its gradient is not finite at the initial parameters."
-    with pytest.raises(ValueError, match=re.escape(message)):
+    with pytest.raises(ValueError, match=_exactly(message)):
         lbfgs(lambda theta: (loss, gradient), np.zeros(1), max_iter=10, tol=1e-6)
 
 
@@ -483,6 +532,25 @@ def test_line_search_narrows_a_step_that_is_too_long() -> None:
     assert _search_from_zero(8.0) == pytest.approx(3.0, rel=1e-12)
 
 
+def _cubic(theta: FloatArray) -> tuple[float, FloatArray]:
+    # L(theta) = -theta (theta - 2)^2: slope -4 at 0, back to 0 at theta = 2,
+    # L'(theta) = -(theta - 2)(3 theta - 2), so L(1) = -1 and L'(1) = 1
+    loss = -np.sum(theta * (theta - 2.0) ** 2)
+    return float(loss), -(theta - 2.0) * (3.0 * theta - 2.0)
+
+
+def test_line_search_rejects_a_step_that_does_not_lower_the_loss_enough() -> None:
+    # alpha = 2 has |slope| 0 but L(2) = 0 = L(0): not the decrease that
+    # c1 asks for (L <= -4e-4 alpha). The quadratic through (0, 0, -4) and
+    # (2, 0) has its minimum at 1, where L = -1 and |L'| = 1 <= 0.9 * 4.
+    point = _line_search(
+        _cubic, np.zeros(1), 0.0, np.array([-4.0]), np.ones(1), first=2.0
+    )
+
+    assert point is not None
+    assert point[0] == pytest.approx(1.0, rel=1e-12)
+
+
 @pytest.mark.parametrize(
     ("low", "high", "expected"),
     [
@@ -492,8 +560,9 @@ def test_line_search_narrows_a_step_that_is_too_long() -> None:
         ((1.0, 0.04, 0.4), (0.0, 0.64, -1.6), 0.8),
         # (alpha - 2)^2 has its minimum outside [0, 1]: kept at 90%
         ((0.0, 4.0, -4.0), (1.0, 1.0, -2.0), 0.9),
-        # (alpha - 0.05)^2: the minimum is too close to low, kept at 10%
-        ((0.0, 0.0025, -0.1), (1.0, 0.9025, 1.9), 0.1),
+        # (alpha - 0.05)^2 on [0, 2]: the minimum is too close to low, kept
+        # at 10% of the width
+        ((0.0, 0.0025, -0.1), (2.0, 3.8025, 3.9), 0.2),
         # a straight line -alpha has no minimum: bisect
         ((0.0, 0.0, -1.0), (1.0, -1.0, -1.0), 0.5),
         # a non-finite loss at high: bisect
@@ -523,7 +592,7 @@ def test_interpolate_returns_the_clipped_minimum_of_the_quadratic(
 def test_check_lbfgs_params_with_invalid_value_raises_value_error(
     params: dict[str, float], message: str
 ) -> None:
-    with pytest.raises(ValueError, match=re.escape(message)):
+    with pytest.raises(ValueError, match=_exactly(message)):
         check_lbfgs_params(**params)  # type: ignore[arg-type]
 
 
