@@ -203,6 +203,18 @@ def test_softmax_at_extreme_scores_saturates_without_warnings() -> None:
     np.testing.assert_allclose(P, [[1.0, 0.0, 0.0]], atol=1e-300)
 
 
+def test_softmax_shifts_each_row_by_its_own_maximum() -> None:
+    # Shifting by the largest score of the whole array would push the second
+    # row to exp(-2000) = 0 in both columns, and 0 / 0 is NaN.
+    Z = np.array([[1000.0, 0.0], [-1000.0, -1001.0]])
+
+    P = _softmax(Z)
+
+    # second row: scores differ by 1, so P = (1, e^-1) / (1 + e^-1)
+    second = np.array([1.0, np.exp(-1.0)]) / (1.0 + np.exp(-1.0))
+    np.testing.assert_allclose(P, [[1.0, 0.0], second], atol=1e-300)
+
+
 def test_softmax_does_not_modify_its_input() -> None:
     Z = np.array([[1.0, 2.0, 3.0]])
 
@@ -415,6 +427,22 @@ def test_softmax_loss_at_extreme_scores_is_finite(
 
     # The loss is the gap between the largest score and the true one.
     np.testing.assert_allclose(loss, expected, atol=1e-300)
+
+
+def test_softmax_loss_shifts_each_sample_by_its_own_maximum() -> None:
+    # One weight per class, no intercept. At x = 1 the scores are
+    # (1000, 0, -1000) and the true class is the last: loss 2000. At
+    # x = 0.001 they are (1, 0, -1) and the true class is the first: loss
+    # log(1 + e^-1 + e^-2). Shifting both samples by 2000, the largest gap
+    # overall, would make the second sum exp(-2000) + ... = 0, and log(0).
+    params = np.array([1000.0, 0.0, -1000.0])
+    X = np.array([[1.0], [0.001]])
+    Y = np.eye(3)[[2, 0]]
+
+    loss, _ = _softmax_loss_and_gradient(params, X, Y, alpha=0.0, fit_intercept=False)
+
+    second = np.log(1.0 + np.exp(-1.0) + np.exp(-2.0))
+    np.testing.assert_allclose(loss, (2000.0 + second) / 2)
 
 
 @pytest.mark.parametrize("fit_intercept", [True, False], ids=["intercept", "no-int"])

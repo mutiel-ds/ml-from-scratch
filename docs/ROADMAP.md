@@ -145,6 +145,14 @@ Mutation testing so far:
     always meets the curvature condition;
   - other branches of the line-search bracket logic that change which of
     several valid steps is taken, but not the minimum L-BFGS reaches.
+- `mlfs.linear_model._logistic_regression*` (with the L-BFGS solver): 399 of
+  408 killed. Two new tests cover four survivors: shifting the softmax and the
+  log-sum-exp by the largest score of the whole array instead of each row's,
+  which gives NaN or `log(0)` when rows differ by thousands. The other 5 are
+  equivalent: `z <= 0` in the sigmoid (both branches give 0.5 at zero),
+  `reshape(..., -2)` (NumPy infers any negative size), a constant 1 instead of
+  0 for the missing intercepts (softmax ignores a shared shift), and
+  `y_numeric=None` or `astype(None)`, which act as `False` and float64.
 - `check_fitted_attributes` compares a hyperparameter that is an estimator by
   class and, recursively, by its hyperparameters, and fails if `fit` trains the
   given estimator instead of a `clone` of it. Before, every meta-estimator
