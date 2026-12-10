@@ -1,28 +1,31 @@
-"""Logistic regression (L2-regularized, fitted by L-BFGS or gradient descent)."""
+"""Logistic regression (L2-regularized), fitted by L-BFGS, GD or SGD."""
 
 from collections.abc import Callable
 from typing import Any, Self
 
 import numpy as np
 
-from mlfs._typing import ArrayLike, FloatArray, NDArray
+from mlfs._typing import ArrayLike, FloatArray, NDArray, RandomState
 from mlfs.base import BaseClassifier, check_is_fitted
 from mlfs.utils._optimize import (
     check_gradient_descent_params,
     check_lbfgs_params,
+    check_sgd_params,
     gradient_descent,
     lbfgs,
+    sgd,
 )
 from mlfs.utils.validation import (
     check_array,
     check_n_features,
+    check_random_state,
     check_X_y,
     encode_labels,
 )
 
 __all__ = ["LogisticRegression"]
 
-_SOLVERS = ("lbfgs", "gradient_descent")
+_SOLVERS = ("lbfgs", "gradient_descent", "sgd")
 
 
 def _sigmoid(z: FloatArray) -> FloatArray:
@@ -274,6 +277,45 @@ def _softmax_loss_and_gradient(
     return float(loss), gradient
 
 
+def _batch_gradient(
+    params: FloatArray,
+    batch: NDArray[np.intp],
+    X: FloatArray,
+    targets: FloatArray,
+    *,
+    gradient: Callable[..., FloatArray],
+    alpha: float,
+    fit_intercept: bool,
+) -> FloatArray:
+    r"""Gradient of the loss with the data term averaged over ``batch`` only.
+
+    The log-loss is averaged over the samples :math:`B` of the batch, while
+    the penalty keeps the :math:`1/n` of the whole data set:
+
+    .. math::
+
+        \nabla L_B = \frac{1}{\lvert B \rvert} \sum_{i \in B} \nabla \ell_i
+        + \frac{\alpha}{n} w .
+
+    ``gradient`` is :func:`_gradient` or :func:`_softmax_gradient`, and
+    ``targets`` the labels or one-hot rows that it expects.
+    """
+    n = X.shape[0]
+    # A batch of every sample is the data in another order. Using the data
+    # itself makes that step identical to gradient descent's, instead of
+    # equal only up to the rounding of a reordered sum.
+    rows: slice | NDArray[np.intp] = slice(None) if batch.size == n else batch
+    # ``gradient`` divides alpha by the batch size; scaling it by |B| / n
+    # turns that into alpha / n.
+    return gradient(
+        params,
+        X[rows],
+        targets[rows],
+        alpha=alpha * (batch.size / n),
+        fit_intercept=fit_intercept,
+    )
+
+
 class LogisticRegression(BaseClassifier):
     r"""Logistic regression with L2 regularization.
 
@@ -328,7 +370,7 @@ class LogisticRegression(BaseClassifier):
     number to every :math:`b_k` leaves all probabilities unchanged. With
     :math:`\alpha > 0` the penalty singles out the weights whose rows sum to
     zero. The intercepts are not penalized, so they remain defined only up to
-    a common constant. Both solvers start from zero and keep both
+    a common constant. All solvers start from zero and keep both
     :math:`\sum_k w_k = 0` and :math:`\sum_k b_k = 0`, because the gradients
     sum to zero over the classes.
 
@@ -349,10 +391,28 @@ class LogisticRegression(BaseClassifier):
       learning rate :math:`\eta`. It is simpler, but slower and sensitive to
       the scale of the features; with several classes it often needs more than
       the default ``max_iter``.
+    - ``"sgd"`` is mini-batch stochastic gradient descent. Each epoch shuffles
+      the samples and takes one step per batch :math:`B` of ``batch_size`` of
+      them,
+
+      .. math::
+
+          \theta \leftarrow \theta - \eta \left(
+          \frac{1}{\lvert B \rvert} \sum_{i \in B} \nabla \ell_i(\theta)
+          + \frac{\alpha}{n} \nabla \tfrac{1}{2} \lVert W \rVert^2 \right),
+
+      where :math:`\ell_i` is the log-loss of sample :math:`i` and the penalty
+      keeps the :math:`1/n` of the whole data set. A step is much cheaper than
+      a full-gradient one on large data. With a constant :math:`\eta` and
+      overlapping classes the weights never settle: they keep moving around
+      the minimum, by an amount that grows with :math:`\eta`. So it does not
+      stop on the gradient norm. The full loss is computed after each epoch,
+      and fitting ends once it has not beaten the best loss by ``tol`` for
+      ``n_iter_no_change`` epochs in a row.
 
     On linearly separable data the unpenalized loss has no minimizer (the
     weights grow without bound), so keep ``alpha > 0`` there. Standardizing the
-    features helps both solvers converge, gradient descent most of all.
+    features helps every solver converge, gradient descent and SGD most of all.
 
     Parameters
     ----------
@@ -364,15 +424,30 @@ class LogisticRegression(BaseClassifier):
     fit_intercept : bool, default=True
         Whether to fit an intercept. If False, the decision boundary passes
         through the origin.
-    solver : {"lbfgs", "gradient_descent"}, default="lbfgs"
+    solver : {"lbfgs", "gradient_descent", "sgd"}, default="lbfgs"
         Optimization method, described above.
     learning_rate : float, default=0.1
-        Step size of gradient descent. It is used, and validated, only when
-        ``solver="gradient_descent"``.
+        Step size of ``"gradient_descent"`` and ``"sgd"``. It is used, and
+        validated, only by those two solvers.
     max_iter : int, default=1000
-        Maximum number of iterations of the solver.
+        Maximum number of iterations of the solver (epochs for ``"sgd"``).
     tol : float, default=1e-6
-        The solver stops when the norm of the gradient falls below this value.
+        ``"lbfgs"`` and ``"gradient_descent"`` stop when the norm of the
+        gradient falls below this value.
+        For ``"sgd"`` it is instead the smallest decrease of the loss that
+        counts as an improvement. A small ``learning_rate`` makes slow
+        progress, so with it a large ``tol`` can stop fitting well before the
+        minimum.
+    batch_size : int, default=32
+        Samples per update of ``"sgd"``; values above the number of samples
+        use all of them. Ignored by the other solvers.
+    n_iter_no_change : int, default=5
+        ``"sgd"`` stops after this many epochs in a row without improvement.
+        Ignored by the other solvers.
+    random_state : int, numpy.random.Generator or None, default=None
+        Shuffles the samples in ``"sgd"``. An int makes ``fit`` reproducible; a
+        ``Generator`` is advanced by every fit; ``None`` differs on every call.
+        Ignored by the other solvers.
 
     Attributes
     ----------
@@ -387,7 +462,7 @@ class LogisticRegression(BaseClassifier):
     n_features_in_ : int
         Number of features seen during ``fit``.
     n_iter_ : int
-        Number of iterations run by the solver.
+        Number of iterations run by the solver (epochs for ``"sgd"``).
 
     Examples
     --------
@@ -431,6 +506,9 @@ class LogisticRegression(BaseClassifier):
         learning_rate: float = 0.1,
         max_iter: int = 1000,
         tol: float = 1e-6,
+        batch_size: int = 32,
+        n_iter_no_change: int = 5,
+        random_state: RandomState = None,
     ) -> None:
         self.alpha = alpha
         self.fit_intercept = fit_intercept
@@ -438,6 +516,9 @@ class LogisticRegression(BaseClassifier):
         self.learning_rate = learning_rate
         self.max_iter = max_iter
         self.tol = tol
+        self.batch_size = batch_size
+        self.n_iter_no_change = n_iter_no_change
+        self.random_state = random_state
 
     def _check_params(self) -> None:
         """Raise ``ValueError`` if a hyperparameter has an invalid value."""
@@ -447,10 +528,19 @@ class LogisticRegression(BaseClassifier):
             raise ValueError(f"alpha must be finite and >= 0, got {self.alpha}.")
         if self.solver not in _SOLVERS:
             raise ValueError(
-                f"solver must be 'lbfgs' or 'gradient_descent', got {self.solver!r}."
+                "solver must be 'lbfgs', 'gradient_descent' or 'sgd', "
+                f"got {self.solver!r}."
             )
         if self.solver == "lbfgs":
             check_lbfgs_params(self.max_iter, self.tol)
+        elif self.solver == "sgd":
+            check_sgd_params(
+                self.learning_rate,
+                self.batch_size,
+                self.max_iter,
+                self.tol,
+                self.n_iter_no_change,
+            )
         else:
             check_gradient_descent_params(self.learning_rate, self.max_iter, self.tol)
 
@@ -476,13 +566,14 @@ class LogisticRegression(BaseClassifier):
         ------
         ValueError
             If a hyperparameter or the data is invalid, if ``y`` contains
-            fewer than two classes, or if gradient descent diverges.
+            fewer than two classes, or if gradient descent or SGD diverges.
 
         Warns
         -----
         ConvergenceWarning
-            If ``max_iter`` iterations were not enough to reach ``tol``, or if
-            the L-BFGS line search can no longer lower the loss.
+            If ``max_iter`` iterations (epochs for ``"sgd"``) were not enough
+            to stop, if the L-BFGS line search can no longer lower the loss, or
+            if SGD stopped with a higher loss than it started with.
         """
         self._check_params()
         X_checked, y_checked = check_X_y(X, y, y_numeric=False)
@@ -513,7 +604,7 @@ class LogisticRegression(BaseClassifier):
         row_length = n_features + 1 if self.fit_intercept else n_features
         initial = np.zeros(n_rows * row_length)
 
-        # Both solvers are called directly from fit so that their
+        # The solvers are called directly from fit so that their
         # ConvergenceWarning points at the user's fit(...) line.
         if self.solver == "lbfgs":
             params, self.n_iter_ = lbfgs(
@@ -527,6 +618,33 @@ class LogisticRegression(BaseClassifier):
                 initial,
                 max_iter=self.max_iter,
                 tol=self.tol,
+            )
+        elif self.solver == "sgd":
+            params, self.n_iter_ = sgd(
+                lambda theta: loss_and_gradient(
+                    theta,
+                    X_checked,
+                    targets,
+                    alpha=self.alpha,
+                    fit_intercept=self.fit_intercept,
+                )[0],
+                lambda theta, batch: _batch_gradient(
+                    theta,
+                    batch,
+                    X_checked,
+                    targets,
+                    gradient=loss_gradient,
+                    alpha=self.alpha,
+                    fit_intercept=self.fit_intercept,
+                ),
+                initial,
+                X_checked.shape[0],
+                learning_rate=self.learning_rate,
+                batch_size=self.batch_size,
+                max_iter=self.max_iter,
+                tol=self.tol,
+                n_iter_no_change=self.n_iter_no_change,
+                rng=check_random_state(self.random_state),
             )
         else:
             params, self.n_iter_ = gradient_descent(

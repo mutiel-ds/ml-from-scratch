@@ -9,9 +9,9 @@ Run with ``uv run python examples/logistic_regression.py``.
    (or fails to converge) on features of very different magnitudes, while
    L-BFGS (the default solver) copes much better.
 5. Linearly separable data: without a penalty the weights grow without bound.
-6. Both solvers against scikit-learn's ``LogisticRegression``, when it is
-   installed.
-7. A benchmark times ``fit`` with both solvers, and scikit-learn's when it is
+6. The three solvers against scikit-learn's ``LogisticRegression``, when it is
+   installed. SGD with a constant step only gets close to the minimum.
+7. A benchmark times ``fit`` with every solver, and scikit-learn's when it is
    installed, on binary problems of growing size.
 """
 
@@ -148,7 +148,7 @@ def show_separable_data() -> None:
 
 
 def our_solvers(alpha: float) -> dict[str, LogisticRegression]:
-    """Return one unfitted model per solver, with the same stopping tolerance."""
+    """Return one unfitted model per solver."""
     return {
         "mlfs lbfgs": LogisticRegression(alpha=alpha, tol=1e-8),
         "mlfs gradient descent": LogisticRegression(
@@ -158,11 +158,19 @@ def our_solvers(alpha: float) -> dict[str, LogisticRegression]:
             max_iter=100_000,
             tol=1e-8,
         ),
+        # For SGD, tol is a loss improvement, not a gradient norm.
+        "mlfs sgd": LogisticRegression(
+            alpha=alpha,
+            solver="sgd",
+            learning_rate=0.05,
+            batch_size=10,
+            random_state=0,
+        ),
     }
 
 
 def compare_with_sklearn() -> None:
-    """Compare both solvers with scikit-learn, whose ``C`` is ``1 / alpha``."""
+    """Compare every solver with scikit-learn, whose ``C`` is ``1 / alpha``."""
     print("\nAgreement with scikit-learn (alpha=1, i.e. C=1)")
     try:
         # scikit-learn is only a dev dependency, so this part is optional.
@@ -182,7 +190,8 @@ def compare_with_sklearn() -> None:
         for name, model in our_solvers(alpha=1.0).items():
             model.fit(X, y)
             gap = np.abs(model.predict_proba(X) - expected).max()
-            print(f"    {name:<24}{gap:.1e}  ({model.n_iter_} iterations)")
+            unit = "epochs" if model.solver == "sgd" else "iterations"
+            print(f"    {name:<24}{gap:.1e}  ({model.n_iter_} {unit})")
 
 
 def best_time(func: Callable[[], object], repeats: int = 5) -> float:
@@ -203,8 +212,10 @@ def benchmark(n_samples: int, n_features: int) -> None:
     """Time ``fit`` on one random, standardized problem and print a table.
 
     Plain gradient descent needs many cheap steps, while L-BFGS uses curvature
-    information to need only a few. scikit-learn's L-BFGS runs compiled code, so
-    it can still be faster per iteration: the point of this library is clarity.
+    information to need only a few. SGD makes many updates per pass over the
+    data, but stops at an approximate solution. scikit-learn's L-BFGS runs
+    compiled code, so it can still be faster per iteration: the point of this
+    library is clarity.
     """
     rng = np.random.default_rng(1)
     X = rng.normal(size=(n_samples, n_features))
@@ -215,11 +226,14 @@ def benchmark(n_samples: int, n_features: int) -> None:
         # Hitting max_iter is fine for timing; keep the output clean.
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", ConvergenceWarning)
-            return LogisticRegression(solver=solver, max_iter=10_000).fit(X, y)
+            return LogisticRegression(
+                solver=solver, max_iter=10_000, random_state=0
+            ).fit(X, y)
 
     methods: dict[str, Callable[[], object]] = {
         "mlfs lbfgs": lambda: fit_with("lbfgs"),
         "mlfs gradient descent": lambda: fit_with("gradient_descent"),
+        "mlfs sgd": lambda: fit_with("sgd"),
     }
     try:
         # scikit-learn is only a dev dependency, so this part is optional.

@@ -1,5 +1,6 @@
 """Tests for mlfs.linear_model.LogisticRegression."""
 
+import re
 import sys
 from collections.abc import Callable
 
@@ -15,6 +16,7 @@ from mlfs._typing import FloatArray
 from mlfs.exceptions import ConvergenceWarning, NotFittedError
 from mlfs.linear_model import LogisticRegression
 from mlfs.linear_model._logistic_regression import (
+    _batch_gradient,
     _gradient,
     _loss_and_gradient,
     _sigmoid,
@@ -46,6 +48,9 @@ from mlfs.utils.estimator_checks import check_estimator
         ),
         LogisticRegression(solver="gradient_descent", alpha=10.0),
         LogisticRegression(solver="gradient_descent", learning_rate=0.5),
+        LogisticRegression(solver="sgd", batch_size=8),
+        LogisticRegression(solver="sgd", batch_size=8, fit_intercept=False),
+        LogisticRegression(solver="sgd"),
     ],
     ids=[
         "lbfgs",
@@ -55,6 +60,9 @@ from mlfs.utils.estimator_checks import check_estimator
         "gd-no-intercept",
         "gd-strong-penalty",
         "gd-large-learning-rate",
+        "sgd",
+        "sgd-no-intercept",
+        "sgd-full-batch",
     ],
 )
 def test_logistic_regression_satisfies_estimator_contract(
@@ -914,6 +922,287 @@ def test_multiclass_parameters_sum_to_zero_across_classes(
     np.testing.assert_allclose(model.intercept_.sum(), 0.0, atol=1e-12)
 
 
+# --- SGD ---------------------------------------------------------------------
+
+
+def test_batch_gradient_on_one_sample_uses_only_that_sample() -> None:
+    X = np.array([[5.0], [2.0]])
+    y = np.array([0.0, 1.0])
+
+    gradient = _batch_gradient(
+        np.array([0.0, 0.0]),
+        np.array([1]),
+        X,
+        y,
+        gradient=_gradient,
+        alpha=4.0,
+        fit_intercept=True,
+    )
+
+    # second sample only, at zero: p - y = 0.5 - 1 = -0.5, so d/dw = 2 * (-0.5)
+    # = -1 and d/db = -0.5. The penalty is 0 at w = 0.
+    np.testing.assert_allclose(gradient, [-1.0, -0.5])
+
+
+@pytest.mark.parametrize(
+    ("gradient", "params", "targets", "expected"),
+    [
+        # x = 0 leaves no data term for the weight, so only the penalty remains:
+        # alpha * w / n = 4 * 1 / 2 = 2 (it would be 4 with the batch size 1).
+        (_gradient, [1.0], np.array([0.0, 1.0]), [2.0]),
+        # The same with one weight per class: 4 * [-1, 1] / 2.
+        (_softmax_gradient, [-1.0, 1.0], np.eye(2), [-2.0, 2.0]),
+    ],
+    ids=["binary", "softmax"],
+)
+def test_batch_gradient_divides_the_penalty_by_the_number_of_samples(
+    gradient: Callable[..., FloatArray],
+    params: list[float],
+    targets: FloatArray,
+    expected: list[float],
+) -> None:
+    X = np.array([[5.0], [0.0]])
+
+    result = _batch_gradient(
+        np.array(params),
+        np.array([1]),
+        X,
+        targets,
+        gradient=gradient,
+        alpha=4.0,
+        fit_intercept=False,
+    )
+
+    np.testing.assert_allclose(result, expected)
+
+
+@pytest.mark.parametrize("fit_intercept", [True, False], ids=["intercept", "no-int"])
+@pytest.mark.parametrize(
+    ("gradient", "targets"),
+    [
+        (_gradient, np.random.default_rng(7).integers(0, 2, 20).astype(float)),
+        (_softmax_gradient, np.eye(3)[np.random.default_rng(7).integers(0, 3, 20)]),
+    ],
+    ids=["binary", "softmax"],
+)
+def test_batch_gradient_over_every_sample_is_exactly_the_full_gradient(
+    gradient: Callable[..., FloatArray], targets: FloatArray, fit_intercept: bool
+) -> None:
+    rng = np.random.default_rng(4)
+    X = rng.normal(size=(20, 3))
+    n_rows = 1 if targets.ndim == 1 else 3
+    params = rng.normal(size=n_rows * (3 + fit_intercept))
+
+    result = _batch_gradient(
+        params,
+        rng.permutation(20),
+        X,
+        targets,
+        gradient=gradient,
+        alpha=3.0,
+        fit_intercept=fit_intercept,
+    )
+
+    full = gradient(params, X, targets, alpha=3.0, fit_intercept=fit_intercept)
+    np.testing.assert_array_equal(result, full)
+
+
+@pytest.mark.parametrize("fit_intercept", [True, False], ids=["intercept", "no-int"])
+@pytest.mark.parametrize(
+    "data", [_noisy_binary_data, _three_class_data], ids=["binary", "multiclass"]
+)
+def test_sgd_with_full_batches_equals_gradient_descent_exactly(
+    data: Callable[[], tuple[np.ndarray, np.ndarray]], fit_intercept: bool
+) -> None:
+    X, y = data()
+    sgd_model = LogisticRegression(
+        fit_intercept=fit_intercept,
+        solver="sgd",
+        max_iter=4,
+        batch_size=len(y),
+        random_state=0,
+    )
+    gd_model = LogisticRegression(
+        fit_intercept=fit_intercept, solver="gradient_descent", max_iter=4
+    )
+
+    with pytest.warns(ConvergenceWarning, match="SGD did not converge"):
+        sgd_model.fit(X, y)
+    with pytest.warns(ConvergenceWarning, match="Gradient descent did not"):
+        gd_model.fit(X, y)
+
+    np.testing.assert_array_equal(sgd_model.coef_, gd_model.coef_)
+    np.testing.assert_array_equal(sgd_model.intercept_, gd_model.intercept_)
+    assert sgd_model.n_iter_ == 4
+
+
+def test_sgd_with_batches_of_one_updates_the_weight_once_per_sample() -> None:
+    model = LogisticRegression(
+        alpha=0.0,
+        fit_intercept=False,
+        solver="sgd",
+        learning_rate=1.0,
+        batch_size=1,
+        max_iter=1,
+    )
+
+    with pytest.warns(ConvergenceWarning, match="did not converge"):
+        model.fit([[1.0], [-1.0]], [1, 0])
+
+    # Both samples give the same gradient, sigmoid(w) - 1, so the shuffle
+    # cannot matter. From w = 0 the first step gives 0.5; the second adds
+    # 1 - sigmoid(0.5) = 0.3775406687981454.
+    np.testing.assert_allclose(model.coef_, [[0.8775406687981454]])
+
+
+def test_sgd_with_the_same_seed_gives_identical_parameters() -> None:
+    X, y = _noisy_binary_data()
+
+    first = LogisticRegression(solver="sgd", batch_size=8, random_state=3).fit(X, y)
+    second = LogisticRegression(solver="sgd", batch_size=8, random_state=3).fit(X, y)
+
+    np.testing.assert_array_equal(first.coef_, second.coef_)
+    np.testing.assert_array_equal(first.intercept_, second.intercept_)
+
+
+def test_sgd_with_different_seeds_gives_different_parameters() -> None:
+    X, y = _noisy_binary_data()
+
+    first = LogisticRegression(solver="sgd", batch_size=8, random_state=3).fit(X, y)
+    second = LogisticRegression(solver="sgd", batch_size=8, random_state=4).fit(X, y)
+
+    assert not np.array_equal(first.coef_, second.coef_)
+
+
+def test_sgd_with_a_generator_matches_the_seed_that_built_it() -> None:
+    X, y = _noisy_binary_data()
+
+    seeded = LogisticRegression(solver="sgd", batch_size=8, random_state=3).fit(X, y)
+    generator = LogisticRegression(
+        solver="sgd", batch_size=8, random_state=np.random.default_rng(3)
+    ).fit(X, y)
+
+    np.testing.assert_array_equal(generator.coef_, seeded.coef_)
+
+
+@pytest.mark.parametrize("fit_intercept", [True, False], ids=["intercept", "no-int"])
+@pytest.mark.parametrize(
+    "data", [_noisy_binary_data, _three_class_data], ids=["binary", "multiclass"]
+)
+def test_sgd_stays_close_to_the_lbfgs_solution(
+    data: Callable[[], tuple[np.ndarray, np.ndarray]], fit_intercept: bool
+) -> None:
+    X, y = data()
+
+    ours = LogisticRegression(
+        fit_intercept=fit_intercept,
+        solver="sgd",
+        learning_rate=0.05,
+        batch_size=10,
+        random_state=0,
+    ).fit(X, y)
+    reference = LogisticRegression(fit_intercept=fit_intercept, tol=1e-8).fit(X, y)
+
+    # A constant step on overlapping classes keeps the parameters moving around
+    # the minimum, by an amount that grows with the learning rate, hence the
+    # small one. The observed differences are below 0.02 for the parameters and
+    # 0.006 for the probabilities.
+    np.testing.assert_allclose(ours.coef_, reference.coef_, rtol=0, atol=0.05)
+    np.testing.assert_allclose(ours.intercept_, reference.intercept_, rtol=0, atol=0.05)
+    np.testing.assert_allclose(
+        ours.predict_proba(X), reference.predict_proba(X), rtol=0, atol=0.02
+    )
+
+
+def test_sgd_stops_after_n_iter_no_change_epochs_without_improvement() -> None:
+    model = LogisticRegression(solver="sgd", n_iter_no_change=3)
+
+    model.fit([[1.0], [1.0]], [0, 1])
+
+    # The gradient is 0 at the start, so the loss never changes. The first epoch
+    # has nothing to beat and counts as an improvement; the next three do not.
+    assert model.n_iter_ == 4
+    np.testing.assert_allclose(model.coef_, [[0.0]], atol=1e-12)
+
+
+def test_sgd_with_a_large_tol_counts_small_gains_as_no_improvement() -> None:
+    model = LogisticRegression(solver="sgd", tol=100.0, n_iter_no_change=2)
+
+    model.fit([[1.0], [-1.0]], [1, 0])
+
+    # The loss starts below 100, so no later epoch can beat it by that much.
+    assert model.n_iter_ == 3
+
+
+def test_sgd_without_enough_epochs_warns() -> None:
+    model = LogisticRegression(solver="sgd", max_iter=3)
+
+    message = (
+        "SGD did not converge within max_iter=3 epochs. Increase max_iter, or "
+        "lower learning_rate or tol, or scale the features."
+    )
+    with pytest.warns(ConvergenceWarning, match=re.escape(message)):
+        model.fit([[1.0], [-1.0]], [1, 0])
+
+    assert model.n_iter_ == 3
+
+
+def test_sgd_stopping_with_a_higher_loss_warns() -> None:
+    model = LogisticRegression(
+        alpha=0.0,
+        fit_intercept=False,
+        solver="sgd",
+        learning_rate=30.0,
+        n_iter_no_change=2,
+    )
+
+    # The best weight is ln 2, with a loss of 0.64, but a step of 30 jumps to
+    # w = 5 (loss 1.7), then back past the minimum, never getting closer.
+    with pytest.warns(ConvergenceWarning, match="higher loss than it started with"):
+        model.fit([[1.0], [1.0], [1.0]], [1, 1, 0])
+
+    assert model.n_iter_ == 3
+
+
+def test_sgd_with_a_huge_learning_rate_raises_value_error() -> None:
+    model = LogisticRegression(solver="sgd", alpha=1.0, learning_rate=1e200)
+
+    with pytest.raises(ValueError, match="SGD diverged"):
+        model.fit([[-1.0], [0.0], [1.0]], [0, 1, 2])
+
+
+@pytest.mark.parametrize(
+    ("params", "message"),
+    [
+        ({"learning_rate": 0.0}, "learning_rate must be > 0, got 0.0."),
+        ({"batch_size": 0}, "batch_size must be >= 1, got 0."),
+        ({"max_iter": 0}, "max_iter must be >= 1, got 0."),
+        ({"tol": -1.0}, "tol must be >= 0, got -1.0."),
+        ({"n_iter_no_change": 0}, "n_iter_no_change must be >= 1, got 0."),
+        (
+            {"random_state": "seed"},
+            "random_state must be None, an int or a numpy.random.Generator, got str.",
+        ),
+    ],
+    ids=["lr", "batch-size", "max-iter", "tol", "no-change", "random-state"],
+)
+def test_sgd_with_invalid_hyperparameter_raises_value_error(
+    params: dict[str, object], message: str
+) -> None:
+    model = LogisticRegression(solver="sgd", **params)  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match=re.escape(message)):
+        model.fit([[1.0], [2.0]], [0, 1])
+
+
+def test_other_solvers_ignore_the_sgd_hyperparameters() -> None:
+    model = LogisticRegression(batch_size=0, n_iter_no_change=0, random_state="x")  # type: ignore[arg-type]
+
+    model.fit([[1.0], [-1.0]], [1, 0])
+
+    assert model.coef_[0, 0] > 0
+
+
 # --- Properties -------------------------------------------------------------
 
 # A fixed, well-conditioned X: Hypothesis varies the labels and the
@@ -1125,9 +1414,9 @@ def test_fit_with_invalid_hyperparameter_raises_value_error(
         model.fit([[1.0], [2.0]], [0, 1])
 
 
-def test_fit_with_unknown_solver_raises_value_error_naming_both_solvers() -> None:
+def test_fit_with_unknown_solver_raises_value_error_naming_the_solvers() -> None:
     model = LogisticRegression(solver="newton")
-    message = r"^solver must be 'lbfgs' or 'gradient_descent', got 'newton'\.$"
+    message = r"^solver must be 'lbfgs', 'gradient_descent' or 'sgd', got 'newton'\.$"
 
     with pytest.raises(ValueError, match=message):
         model.fit([[1.0], [2.0]], [0, 1])
@@ -1149,6 +1438,9 @@ def test_init_defaults_are_documented_values() -> None:
         "learning_rate": 0.1,
         "max_iter": 1000,
         "tol": 1e-6,
+        "batch_size": 32,
+        "n_iter_no_change": 5,
+        "random_state": None,
     }
 
 
@@ -1160,6 +1452,9 @@ def test_init_stores_hyperparameters_unchanged() -> None:
         learning_rate=0.2,
         max_iter=7,
         tol=1e-3,
+        batch_size=4,
+        n_iter_no_change=2,
+        random_state=9,
     )
 
     assert model.get_params() == {
@@ -1169,6 +1464,9 @@ def test_init_stores_hyperparameters_unchanged() -> None:
         "learning_rate": 0.2,
         "max_iter": 7,
         "tol": 1e-3,
+        "batch_size": 4,
+        "n_iter_no_change": 2,
+        "random_state": 9,
     }
 
 
@@ -1212,7 +1510,7 @@ def test_fit_on_separable_data_with_penalty_converges() -> None:
 @pytest.mark.skipif(
     "mutmut" in sys.modules, reason="mutmut's trampoline changes the call stack"
 )
-@pytest.mark.parametrize("solver", ["lbfgs", "gradient_descent"])
+@pytest.mark.parametrize("solver", ["lbfgs", "gradient_descent", "sgd"])
 def test_convergence_warning_points_at_the_callers_fit_line(solver: str) -> None:
     model = LogisticRegression(solver=solver, max_iter=1)
 
