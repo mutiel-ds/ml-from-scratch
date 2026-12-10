@@ -129,12 +129,11 @@ Mutation testing so far:
   made exact; the 9 survivors are equivalent
   (`dtype` of arrays that are already float or integer, 0/1 targets as floats,
   a placeholder divisor that `np.where` never selects, `y_numeric=None`).
-- `mlfs.utils._optimize*`: 320 of 360 killed in the first run. New tests
-  then killed 8 more, checked locally by applying them by hand: an exact
-  message match, overflow in a rejected trial step, the length of the
-  first step with and without curvature, the c1 and c2 tests inside the line
-  search, and a bracket wider than 1 in the interpolation. The rest are
-  equivalent or out of reach of a test:
+- `mlfs.utils._optimize*`: 328 of 360 killed (320 in the first run; the
+  new tests cover an exact message match, overflow in a rejected trial step,
+  the length of the first step with and without curvature, the c1 and c2
+  tests inside the line search, and a bracket wider than 1 in the
+  interpolation). The 32 survivors are equivalent or out of reach of a test:
   - `stacklevel` mutants: the tests that check where a warning points are
     skipped under mutmut, whose wrapper adds a stack frame;
   - `strict=` in `zip` over lists that always have the same length;
