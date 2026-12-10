@@ -102,7 +102,8 @@ estimator.
 | Item | Module | Status |
 |---|---|---|
 | `log_loss` metric (the loss value that second-order and quasi-Newton solvers need) | `mlfs.metrics` | Done |
-| Newton's method (IRLS) and/or L-BFGS as shared solvers, offered through a `solver` hyperparameter | `mlfs.utils._optimize` | Planned |
+| L-BFGS with a strong Wolfe line search as a shared solver (`lbfgs`, `check_lbfgs_params`), tested against SciPy | `mlfs.utils._optimize` | Done |
+| L-BFGS offered in `LogisticRegression` (and the other iterative estimators) through a `solver` hyperparameter | `mlfs.linear_model` | Planned |
 | Mini-batch stochastic gradient descent with `random_state` | `mlfs.utils._optimize` | Planned |
 | Standardization transformer (`StandardScaler`) | `mlfs.preprocessing` | Done |
 | One-vs-rest wrapper for any binary classifier | `mlfs.multiclass` | Done |

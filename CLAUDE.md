@@ -78,10 +78,12 @@ estimator. The rules:
    then `check_n_features(X, self.n_features_in_)`.
 5. Randomness only through a `random_state` hyperparameter converted with
    `check_random_state`. Never use the global `np.random` state.
-6. Gradient-based solvers use `gradient_descent` and
-   `check_gradient_descent_params` from `mlfs.utils._optimize`: pass the
-   gradient of your loss and call it directly from `fit`, so its
-   `ConvergenceWarning` points at the user's line. Do not write a new loop.
+6. Iterative solvers come from `mlfs.utils._optimize`: `gradient_descent`
+   (with `check_gradient_descent_params`) takes the gradient of your loss;
+   `lbfgs` (with `check_lbfgs_params`) takes a function returning the loss
+   and its gradient, and needs no learning rate. Call them directly from
+   `fit`, so their `ConvergenceWarning` points at the user's line. Do not
+   write a new loop.
 7. NumPy is the only runtime dependency. Do not import scikit-learn, SciPy or
    anything else from `src/`.
 8. Prefer vectorized NumPy over Python loops over samples. Prefer numerically
