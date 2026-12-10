@@ -113,8 +113,7 @@ class OneVsRestClassifier(BaseClassifier):
     >>> from mlfs.linear_model import LogisticRegression
     >>> from mlfs.multiclass import OneVsRestClassifier
     >>> X = [[-3.0], [0.0], [3.0]]
-    >>> model = OneVsRestClassifier(LogisticRegression(max_iter=20_000))
-    >>> model = model.fit(X, ["low", "mid", "top"])
+    >>> model = OneVsRestClassifier(LogisticRegression()).fit(X, ["low", "mid", "top"])
     >>> len(model.estimators_)
     3
     >>> model.predict(X)

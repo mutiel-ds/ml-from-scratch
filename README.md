@@ -70,8 +70,9 @@ solvers.
 
 [`examples/logistic_regression.py`](examples/logistic_regression.py) classifies
 string labels with two and three classes (softmax), shows the effect of
-regularization and feature scaling, and explains why separable data needs
-`alpha > 0`.
+regularization and feature scaling, explains why separable data needs
+`alpha > 0`, and benchmarks the L-BFGS and gradient descent solvers against
+scikit-learn.
 
 [`examples/knn.py`](examples/knn.py) shows the bias/variance trade-off in
 `n_neighbors` and why distance-based models need scaled features.

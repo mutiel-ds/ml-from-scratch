@@ -103,7 +103,8 @@ estimator.
 |---|---|---|
 | `log_loss` metric (the loss value that second-order and quasi-Newton solvers need) | `mlfs.metrics` | Done |
 | L-BFGS with a strong Wolfe line search as a shared solver (`lbfgs`, `check_lbfgs_params`), tested against SciPy | `mlfs.utils._optimize` | Done |
-| L-BFGS offered in `LogisticRegression` (and the other iterative estimators) through a `solver` hyperparameter | `mlfs.linear_model` | Planned |
+| L-BFGS offered in `LogisticRegression` through a `solver` hyperparameter (`"lbfgs"`, the default, or `"gradient_descent"`) | `mlfs.linear_model` | Done |
+| L-BFGS for the other iterative estimators (`LinearRegression` and `Ridge` gradient-descent solvers) | `mlfs.linear_model` | Planned |
 | Mini-batch stochastic gradient descent with `random_state` | `mlfs.utils._optimize` | Planned |
 | Standardization transformer (`StandardScaler`) | `mlfs.preprocessing` | Done |
 | One-vs-rest wrapper for any binary classifier | `mlfs.multiclass` | Done |
@@ -158,3 +159,11 @@ solver serves every iterative model, so it is built once, after the Phase 2
 algorithms give the library more breadth. It also fixes a usability gap:
 multiclass `LogisticRegression` often needs more than the default
 `max_iter=1000` with plain gradient descent.
+
+`LogisticRegression` now defaults to L-BFGS. In the same example it is 30 to
+300 times faster than gradient descent and close to scikit-learn's speed
+(about 10 ms on 20,000 samples and 30 features). Because the line search
+compares loss values, L-BFGS cannot reach a gradient norm much below `1e-9`:
+past that point a step lowers the loss by less than float64 rounding, so a
+tighter `tol` ends with a `ConvergenceWarning`. An approximate Wolfe
+condition (Hager and Zhang) would remove that limit if it ever matters.

@@ -98,15 +98,11 @@ def _blobs(n_classes: int, seed: int = 0) -> tuple[FloatArray, NDArray[np.intp]]
 
 # --- Contract ---------------------------------------------------------------
 
-# pytest turns a ConvergenceWarning into an error, and check_estimator's data is
-# linearly separable, so logistic regression needs many more than the default
-# 1000 iterations (see the same note in test_logistic_regression.py).
-
 
 @pytest.mark.parametrize(
     "estimator",
     [
-        OneVsRestClassifier(LogisticRegression(max_iter=10_000)),
+        OneVsRestClassifier(LogisticRegression()),
         OneVsRestClassifier(GaussianNB()),
         OneVsRestClassifier(KNeighborsClassifier()),
         OneVsRestClassifier(DecisionTreeClassifier()),
@@ -119,10 +115,7 @@ def test_one_vs_rest_satisfies_estimator_contract(
     check_estimator(estimator)
 
 
-@pytest.mark.filterwarnings("ignore::mlfs.exceptions.ConvergenceWarning")
 def test_one_vs_rest_with_default_estimator_satisfies_estimator_contract() -> None:
-    # The default logistic regression does not converge in 1000 steps on this
-    # separable data; the warning is not what this test is about.
     check_estimator(OneVsRestClassifier())
 
 
@@ -218,11 +211,10 @@ def test_gaussian_nb_on_separated_clusters_predicts_each_cluster() -> None:
     np.testing.assert_array_equal(pred, [1, 2, 3])
 
 
-@pytest.mark.filterwarnings("ignore::mlfs.exceptions.ConvergenceWarning")
 def test_logistic_base_on_symmetric_line_gives_symmetric_scores() -> None:
     # Mirroring x -> -x swaps the first and third classes, so at x = 0 their
     # scores must be equal, and the middle class is the most likely.
-    model = OneVsRestClassifier(LogisticRegression(max_iter=20_000))
+    model = OneVsRestClassifier(LogisticRegression())
     model.fit(_X_LINE, _Y_LINE)
 
     scores = model.decision_function([[0.0]])[0]
@@ -341,7 +333,6 @@ def test_estimators_are_distinct_objects_with_the_given_hyperparameters() -> Non
     assert all(est.get_params() == base.get_params() for est in model.estimators_)
 
 
-@pytest.mark.filterwarnings("ignore::mlfs.exceptions.ConvergenceWarning")
 def test_default_estimator_is_a_default_logistic_regression() -> None:
     model = OneVsRestClassifier()
 
@@ -379,7 +370,7 @@ def test_two_classes_fit_a_single_estimator() -> None:
 
 def test_two_classes_output_shapes() -> None:
     X, y = _blobs(2)
-    model = OneVsRestClassifier(LogisticRegression(max_iter=10_000)).fit(X, y)
+    model = OneVsRestClassifier(LogisticRegression()).fit(X, y)
 
     assert model.decision_function(X).shape == (60,)
     assert model.predict_proba(X).shape == (60, 2)
@@ -387,7 +378,7 @@ def test_two_classes_output_shapes() -> None:
 
 def test_three_classes_output_shapes() -> None:
     X, y = _blobs(3)
-    model = OneVsRestClassifier(LogisticRegression(max_iter=10_000)).fit(X, y)
+    model = OneVsRestClassifier(LogisticRegression()).fit(X, y)
 
     assert model.decision_function(X).shape == (90, 3)
     assert model.predict_proba(X).shape == (90, 3)
@@ -499,9 +490,7 @@ def test_methods_before_fit_raise_not_fitted_error(method: str) -> None:
 @pytest.mark.parametrize("method", ["predict", "predict_proba", "decision_function"])
 def test_methods_with_wrong_number_of_features_raise_value_error(method: str) -> None:
     model = OneVsRestClassifier(GaussianNB()).fit(*_blobs(3))
-    model_scores = OneVsRestClassifier(LogisticRegression(max_iter=10_000)).fit(
-        *_blobs(3)
-    )
+    model_scores = OneVsRestClassifier(LogisticRegression()).fit(*_blobs(3))
 
     with pytest.raises(ValueError, match="3 features, but the estimator was fitted"):
         getattr(model_scores if method == "decision_function" else model, method)(

@@ -10,12 +10,9 @@ Run with ``uv run python examples/one_vs_rest.py``.
 4. Agreement with scikit-learn's ``OneVsRestClassifier`` when it is installed.
 """
 
-import warnings
-
 import numpy as np
 from numpy.typing import NDArray
 
-from mlfs.exceptions import ConvergenceWarning
 from mlfs.linear_model import LogisticRegression
 from mlfs.model_selection import train_test_split
 from mlfs.multiclass import OneVsRestClassifier
@@ -59,13 +56,8 @@ def split_and_scale(
 def show_against_softmax() -> None:
     """Fit both strategies on the same data and compare accuracy and probabilities."""
     X_train, X_test, y_train, y_test = split_and_scale(*make_blobs())
-    with warnings.catch_warnings():
-        # Overlapping classes converge slowly; the accuracy is what matters here.
-        warnings.simplefilter("ignore", ConvergenceWarning)
-        softmax = LogisticRegression(max_iter=5000).fit(X_train, y_train)
-        ovr = OneVsRestClassifier(LogisticRegression(max_iter=5000)).fit(
-            X_train, y_train
-        )
+    softmax = LogisticRegression().fit(X_train, y_train)
+    ovr = OneVsRestClassifier(LogisticRegression()).fit(X_train, y_train)
 
     print("1. One-vs-rest against softmax regression (4 classes)")
     print(f"  softmax test accuracy:     {softmax.score(X_test, y_test):.3f}")
@@ -90,10 +82,7 @@ def show_against_softmax() -> None:
 def show_non_linear_base() -> None:
     """Show a decision tree inside one-vs-rest separating what a line cannot."""
     X_train, X_test, y_train, y_test = split_and_scale(*make_rings())
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", ConvergenceWarning)
-        linear = OneVsRestClassifier(LogisticRegression(max_iter=5000))
-        linear.fit(X_train, y_train)
+    linear = OneVsRestClassifier(LogisticRegression()).fit(X_train, y_train)
     tree = OneVsRestClassifier(DecisionTreeClassifier(max_depth=4))
     tree.fit(X_train, y_train)
 
