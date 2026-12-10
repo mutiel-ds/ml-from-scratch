@@ -868,9 +868,11 @@ def test_sgd_without_enough_epochs_warns() -> None:
 @pytest.mark.parametrize(
     "overrides",
     [
-        # theta - 3 doubles and flips sign every update, so it overflows; a
-        # long patience keeps the rising loss from stopping it first
-        {"learning_rate": 3.0, "max_iter": 10_000, "n_iter_no_change": 10_000},
+        # theta - 3 doubles and flips sign every update, so it overflows after
+        # about 1000 updates. One epoch of 2000 single-sample updates goes on
+        # past that, to inf - inf = NaN, which must not leak NumPy's
+        # invalid-value warning before the end-of-epoch check raises.
+        {"learning_rate": 3.0, "batch_size": 1, "n_samples": 2000},
         # the weights stay finite but the loss is not
         {"loss": lambda theta: np.nan},
     ],
