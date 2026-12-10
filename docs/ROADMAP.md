@@ -145,11 +145,10 @@ Mutation testing so far:
     always meets the curvature condition;
   - other branches of the line-search bracket logic that change which of
     several valid steps is taken, but not the minimum L-BFGS reaches.
-- `mlfs.linear_model._logistic_regression*` (with the L-BFGS solver): 399 of
-  408 killed. Two new tests cover four survivors: shifting the softmax and the
-  log-sum-exp by the largest score of the whole array instead of each row's,
-  which gives NaN or `log(0)` when rows differ by thousands. The other 5 are
-  equivalent: `z <= 0` in the sigmoid (both branches give 0.5 at zero),
+- `mlfs.linear_model._logistic_regression*` (with the L-BFGS solver): 403 of
+  408 killed (399 before two tests that shift the softmax and the log-sum-exp
+  by each row's largest score, not the whole array's, which gives NaN or
+  `log(0)` when rows differ by thousands). The 5 survivors are equivalent: `z <= 0` in the sigmoid (both branches give 0.5 at zero),
   `reshape(..., -2)` (NumPy infers any negative size), a constant 1 instead of
   0 for the missing intercepts (softmax ignores a shared shift), and
   `y_numeric=None` or `astype(None)`, which act as `False` and float64.
