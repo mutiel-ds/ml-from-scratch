@@ -1,4 +1,4 @@
-"""Logistic regression (L2-regularized, fitted by gradient descent)."""
+"""Logistic regression (L2-regularized, fitted by L-BFGS or gradient descent)."""
 
 from collections.abc import Callable
 from typing import Any, Self
@@ -7,7 +7,12 @@ import numpy as np
 
 from mlfs._typing import ArrayLike, FloatArray, NDArray
 from mlfs.base import BaseClassifier, check_is_fitted
-from mlfs.utils._optimize import check_gradient_descent_params, gradient_descent
+from mlfs.utils._optimize import (
+    check_gradient_descent_params,
+    check_lbfgs_params,
+    gradient_descent,
+    lbfgs,
+)
 from mlfs.utils.validation import (
     check_array,
     check_n_features,
@@ -16,6 +21,8 @@ from mlfs.utils.validation import (
 )
 
 __all__ = ["LogisticRegression"]
+
+_SOLVERS = ("lbfgs", "gradient_descent")
 
 
 def _sigmoid(z: FloatArray) -> FloatArray:
@@ -83,18 +90,37 @@ def _gradient(
     -------
     gradient : ndarray with the same shape as ``params``
     """
-    # No penalty on the intercept, so it only enters through the residuals.
-    n = X.shape[0]
+    w, z = _binary_scores(params, X, fit_intercept=fit_intercept)
+    return _gradient_from_scores(w, z, X, y, alpha=alpha, fit_intercept=fit_intercept)
+
+
+def _binary_scores(
+    params: FloatArray, X: FloatArray, *, fit_intercept: bool
+) -> tuple[FloatArray, FloatArray]:
+    """Split ``params`` into the weights and the scores ``X @ w + b``."""
     if fit_intercept:
         w = params[:-1]
         b = params[-1]
     else:
         w = params
         b = 0.0
+    z: FloatArray = X @ w + b
+    return w, z
 
-    z = X @ w + b
-    p = _sigmoid(z)
-    res = p - y
+
+def _gradient_from_scores(
+    w: FloatArray,
+    z: FloatArray,
+    X: FloatArray,
+    y: FloatArray,
+    *,
+    alpha: float,
+    fit_intercept: bool,
+) -> FloatArray:
+    """Compute :func:`_gradient` from the output of :func:`_binary_scores`."""
+    # No penalty on the intercept, so it only enters through the residuals.
+    n = X.shape[0]
+    res = _sigmoid(z) - y
 
     grad_w: FloatArray = (1 / n) * (X.T @ res + alpha * w)
     if fit_intercept:
@@ -103,6 +129,35 @@ def _gradient(
         return gradient
 
     return grad_w
+
+
+def _loss_and_gradient(
+    params: FloatArray,
+    X: FloatArray,
+    y: FloatArray,
+    *,
+    alpha: float,
+    fit_intercept: bool,
+) -> tuple[float, FloatArray]:
+    r"""Penalized average log-loss and its gradient (see :func:`_gradient`).
+
+    .. math::
+
+        L = \frac{1}{n} \left[ \sum_{i=1}^{n} \log \bigl( 1 + e^{-s_i z_i} \bigr)
+        + \frac{\alpha}{2} \lVert w \rVert_2^2 \right],
+        \qquad s_i = 2 y_i - 1 .
+
+    Writing each sample's log-loss with the sign :math:`s_i` avoids
+    subtracting two large, nearly equal numbers, and ``np.logaddexp``
+    evaluates it without overflow.
+    """
+    w, z = _binary_scores(params, X, fit_intercept=fit_intercept)
+    losses = np.logaddexp(0.0, (1 - 2 * y) * z)
+    loss = (np.sum(losses) + 0.5 * alpha * (w @ w)) / X.shape[0]
+    gradient = _gradient_from_scores(
+        w, z, X, y, alpha=alpha, fit_intercept=fit_intercept
+    )
+    return float(loss), gradient
 
 
 def _softmax_gradient(
@@ -117,7 +172,7 @@ def _softmax_gradient(
 
     The parameters form a matrix with one row per class,
     :math:`\Theta = [W \; b]`, flattened row by row because
-    :func:`~mlfs.utils._optimize.gradient_descent` works on vectors. With
+    the solvers in :mod:`mlfs.utils._optimize` work on vectors. With
     probabilities :math:`P` and one-hot targets :math:`Y`:
 
     .. math::
@@ -146,13 +201,37 @@ def _softmax_gradient(
     gradient : ndarray with the same shape as ``params``
         Laid out like ``params``.
     """
-    n, n_features = X.shape
-    theta = params.reshape(Y.shape[1], -1)
-    W = theta[:, :n_features]
-    # No penalty on the intercepts, so they only enter through the residuals.
-    b = theta[:, n_features] if fit_intercept else 0.0
+    W, Z = _softmax_scores(params, X, Y.shape[1], fit_intercept=fit_intercept)
+    return _softmax_gradient_from_scores(
+        W, Z, X, Y, alpha=alpha, fit_intercept=fit_intercept
+    )
 
-    residuals = _softmax(X @ W.T + b) - Y
+
+def _softmax_scores(
+    params: FloatArray, X: FloatArray, n_classes: int, *, fit_intercept: bool
+) -> tuple[FloatArray, FloatArray]:
+    """Return the weight matrix in ``params`` and the logits ``X @ W.T + b``."""
+    n_features = X.shape[1]
+    theta = params.reshape(n_classes, -1)
+    W = theta[:, :n_features]
+    b = theta[:, n_features] if fit_intercept else 0.0
+    Z: FloatArray = X @ W.T + b
+    return W, Z
+
+
+def _softmax_gradient_from_scores(
+    W: FloatArray,
+    Z: FloatArray,
+    X: FloatArray,
+    Y: FloatArray,
+    *,
+    alpha: float,
+    fit_intercept: bool,
+) -> FloatArray:
+    """Compute :func:`_softmax_gradient` from the output of :func:`_softmax_scores`."""
+    n = X.shape[0]
+    # No penalty on the intercepts, so they only enter through the residuals.
+    residuals = _softmax(Z) - Y
 
     grad_W: FloatArray = (residuals.T @ X + alpha * W) / n
     if fit_intercept:
@@ -161,6 +240,38 @@ def _softmax_gradient(
         return gradient
 
     return grad_W.ravel()
+
+
+def _softmax_loss_and_gradient(
+    params: FloatArray,
+    X: FloatArray,
+    Y: FloatArray,
+    *,
+    alpha: float,
+    fit_intercept: bool,
+) -> tuple[float, FloatArray]:
+    r"""Penalized cross-entropy and its gradient (see :func:`_softmax_gradient`).
+
+    With :math:`d_{ik} = z_{ik} - z_{i y_i}`, the score of class :math:`k`
+    relative to the true class :math:`y_i`:
+
+    .. math::
+
+        L = \frac{1}{n} \left[ \sum_{i=1}^{n} \log \sum_{k=1}^{K} e^{d_{ik}}
+        + \frac{\alpha}{2} \lVert W \rVert_F^2 \right].
+
+    The logarithm of the sum of exponentials is computed by factoring out the
+    largest term (log-sum-exp), so it cannot overflow.
+    """
+    W, Z = _softmax_scores(params, X, Y.shape[1], fit_intercept=fit_intercept)
+    D = Z - np.sum(Z * Y, axis=1, keepdims=True)
+    largest = D.max(axis=1, keepdims=True)
+    losses = largest[:, 0] + np.log(np.sum(np.exp(D - largest), axis=1))
+    loss = (np.sum(losses) + 0.5 * alpha * np.sum(W**2)) / X.shape[0]
+    gradient = _softmax_gradient_from_scores(
+        W, Z, X, Y, alpha=alpha, fit_intercept=fit_intercept
+    )
+    return float(loss), gradient
 
 
 class LogisticRegression(BaseClassifier):
@@ -217,20 +328,31 @@ class LogisticRegression(BaseClassifier):
     number to every :math:`b_k` leaves all probabilities unchanged. With
     :math:`\alpha > 0` the penalty singles out the weights whose rows sum to
     zero. The intercepts are not penalized, so they remain defined only up to
-    a common constant. Gradient descent starting from zero keeps both
+    a common constant. Both solvers start from zero and keep both
     :math:`\sum_k w_k = 0` and :math:`\sum_k b_k = 0`, because the gradients
     sum to zero over the classes.
 
-    Both losses are convex, so gradient descent approaches the global minimum,
-    but there is no closed form because setting the gradient to zero gives
-    nonlinear equations. Unlike in linear regression, centering the data cannot
-    remove the intercept, so weights and intercepts are optimized together.
+    **Solvers.** Both losses are convex, so a descent method approaches the
+    global minimum, but there is no closed form because setting the gradient to
+    zero gives nonlinear equations. Unlike in linear regression, centering the
+    data cannot remove the intercept, so weights and intercepts are optimized
+    together, starting from zero.
+
+    - ``"lbfgs"`` (default) is a quasi-Newton method: it estimates the
+      curvature of the loss from the last few gradients and picks each step
+      length with a line search, so it needs no learning rate and typically far
+      fewer iterations. See Liu and Nocedal, "On the limited memory BFGS method
+      for large scale optimization", *Mathematical Programming* 45 (1989),
+      https://doi.org/10.1007/BF01589116.
+    - ``"gradient_descent"`` repeats
+      :math:`\theta \leftarrow \theta - \eta \nabla L(\theta)` with a fixed
+      learning rate :math:`\eta`. It is simpler, but slower and sensitive to
+      the scale of the features; with several classes it often needs more than
+      the default ``max_iter``.
 
     On linearly separable data the unpenalized loss has no minimizer (the
-    weights grow without bound), so keep ``alpha > 0`` there. Gradient descent
-    is also sensitive to the scale of the features: standardize them first.
-    Problems with several classes often need more than the default
-    ``max_iter``.
+    weights grow without bound), so keep ``alpha > 0`` there. Standardizing the
+    features helps both solvers converge, gradient descent most of all.
 
     Parameters
     ----------
@@ -242,13 +364,15 @@ class LogisticRegression(BaseClassifier):
     fit_intercept : bool, default=True
         Whether to fit an intercept. If False, the decision boundary passes
         through the origin.
+    solver : {"lbfgs", "gradient_descent"}, default="lbfgs"
+        Optimization method, described above.
     learning_rate : float, default=0.1
-        Step size of gradient descent.
+        Step size of gradient descent. It is used, and validated, only when
+        ``solver="gradient_descent"``.
     max_iter : int, default=1000
-        Maximum number of gradient descent steps.
+        Maximum number of iterations of the solver.
     tol : float, default=1e-6
-        Gradient descent stops when the norm of the gradient falls below this
-        value.
+        The solver stops when the norm of the gradient falls below this value.
 
     Attributes
     ----------
@@ -263,7 +387,7 @@ class LogisticRegression(BaseClassifier):
     n_features_in_ : int
         Number of features seen during ``fit``.
     n_iter_ : int
-        Number of gradient descent steps run.
+        Number of iterations run by the solver.
 
     Examples
     --------
@@ -280,8 +404,7 @@ class LogisticRegression(BaseClassifier):
     With three classes there is one row of parameters per class:
 
     >>> X = [[-3.0], [0.0], [3.0]]
-    >>> model = LogisticRegression(max_iter=10_000)
-    >>> model = model.fit(X, ["low", "mid", "top"])
+    >>> model = LogisticRegression().fit(X, ["low", "mid", "top"])
     >>> model.coef_.shape
     (3, 1)
     >>> model.predict(X)
@@ -304,12 +427,14 @@ class LogisticRegression(BaseClassifier):
         self,
         alpha: float = 1.0,
         fit_intercept: bool = True,
+        solver: str = "lbfgs",
         learning_rate: float = 0.1,
         max_iter: int = 1000,
         tol: float = 1e-6,
     ) -> None:
         self.alpha = alpha
         self.fit_intercept = fit_intercept
+        self.solver = solver
         self.learning_rate = learning_rate
         self.max_iter = max_iter
         self.tol = tol
@@ -320,7 +445,14 @@ class LogisticRegression(BaseClassifier):
         # plain ``alpha < 0`` comparison.
         if not np.isfinite(self.alpha) or self.alpha < 0:
             raise ValueError(f"alpha must be finite and >= 0, got {self.alpha}.")
-        check_gradient_descent_params(self.learning_rate, self.max_iter, self.tol)
+        if self.solver not in _SOLVERS:
+            raise ValueError(
+                f"solver must be 'lbfgs' or 'gradient_descent', got {self.solver!r}."
+            )
+        if self.solver == "lbfgs":
+            check_lbfgs_params(self.max_iter, self.tol)
+        else:
+            check_gradient_descent_params(self.learning_rate, self.max_iter, self.tol)
 
     def fit(self, X: ArrayLike, y: ArrayLike) -> Self:
         """Fit the logistic regression model.
@@ -328,9 +460,9 @@ class LogisticRegression(BaseClassifier):
         Parameters
         ----------
         X : array-like of shape (n_samples, n_features)
-            Training data. Scale the features first: gradient descent
-            converges slowly (or diverges) on features of very different
-            magnitudes.
+            Training data. Scale the features first, above all for
+            ``solver="gradient_descent"``, which converges slowly (or diverges)
+            on features of very different magnitudes.
         y : array-like of shape (n_samples,)
             Labels. At least two distinct values are required; they may be of
             any sortable type, for example integers or strings.
@@ -349,7 +481,8 @@ class LogisticRegression(BaseClassifier):
         Warns
         -----
         ConvergenceWarning
-            If ``max_iter`` steps were not enough to reach ``tol``.
+            If ``max_iter`` iterations were not enough to reach ``tol``, or if
+            the L-BFGS line search can no longer lower the loss.
         """
         self._check_params()
         X_checked, y_checked = check_X_y(X, y, y_numeric=False)
@@ -364,33 +497,51 @@ class LogisticRegression(BaseClassifier):
         # Two classes need only one score, since only the difference between
         # their scores matters: they keep the cheaper sigmoid model.
         loss_gradient: Callable[..., FloatArray]
+        loss_and_gradient: Callable[..., tuple[float, FloatArray]]
         if len(classes) == 2:
             n_rows = 1
             targets = indices.astype(np.float64)
             loss_gradient = _gradient
+            loss_and_gradient = _loss_and_gradient
         else:
             n_rows = len(classes)
             targets = np.eye(n_rows)[indices]
             loss_gradient = _softmax_gradient
+            loss_and_gradient = _softmax_loss_and_gradient
         # Each row holds the weights and then the intercept, optimized together:
         # centering cannot remove the intercept as in linear regression.
         row_length = n_features + 1 if self.fit_intercept else n_features
+        initial = np.zeros(n_rows * row_length)
 
-        # Called directly from fit so the ConvergenceWarning points at the
-        # user's fit(...) line.
-        params, self.n_iter_ = gradient_descent(
-            gradient=lambda theta: loss_gradient(
-                theta,
-                X_checked,
-                targets,
-                alpha=self.alpha,
-                fit_intercept=self.fit_intercept,
-            ),
-            initial=np.zeros(n_rows * row_length),
-            learning_rate=self.learning_rate,
-            max_iter=self.max_iter,
-            tol=self.tol,
-        )
+        # Both solvers are called directly from fit so that their
+        # ConvergenceWarning points at the user's fit(...) line.
+        if self.solver == "lbfgs":
+            params, self.n_iter_ = lbfgs(
+                lambda theta: loss_and_gradient(
+                    theta,
+                    X_checked,
+                    targets,
+                    alpha=self.alpha,
+                    fit_intercept=self.fit_intercept,
+                ),
+                initial,
+                max_iter=self.max_iter,
+                tol=self.tol,
+            )
+        else:
+            params, self.n_iter_ = gradient_descent(
+                lambda theta: loss_gradient(
+                    theta,
+                    X_checked,
+                    targets,
+                    alpha=self.alpha,
+                    fit_intercept=self.fit_intercept,
+                ),
+                initial,
+                learning_rate=self.learning_rate,
+                max_iter=self.max_iter,
+                tol=self.tol,
+            )
 
         theta = params.reshape(n_rows, row_length)
         self.coef_ = theta[:, :n_features]
