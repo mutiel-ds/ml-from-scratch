@@ -187,7 +187,7 @@ def test_gradient_descent_warning_points_at_the_line_that_called_fit() -> None:
     [
         (
             {"learning_rate": 0.0, "max_iter": 1, "tol": 0.0},
-            "learning_rate must be > 0, got 0.0.",
+            "learning_rate must be finite and > 0, got 0.0.",
         ),
         (
             {"learning_rate": 0.1, "max_iter": 0, "tol": 0.0},
@@ -195,10 +195,29 @@ def test_gradient_descent_warning_points_at_the_line_that_called_fit() -> None:
         ),
         (
             {"learning_rate": 0.1, "max_iter": 1, "tol": -1.0},
-            "tol must be >= 0, got -1.0.",
+            "tol must be finite and >= 0, got -1.0.",
+        ),
+        (
+            {"learning_rate": np.nan, "max_iter": 1, "tol": 0.0},
+            "learning_rate must be finite and > 0, got nan.",
+        ),
+        (
+            {"learning_rate": np.inf, "max_iter": 1, "tol": 0.0},
+            "learning_rate must be finite and > 0, got inf.",
+        ),
+        (
+            {"learning_rate": 0.1, "max_iter": 1, "tol": np.nan},
+            "tol must be finite and >= 0, got nan.",
         ),
     ],
-    ids=["learning-rate", "max-iter", "tol"],
+    ids=[
+        "learning-rate",
+        "max-iter",
+        "tol",
+        "learning-rate-nan",
+        "learning-rate-inf",
+        "tol-nan",
+    ],
 )
 def test_check_gradient_descent_params_with_invalid_value_raises_value_error(
     params: dict[str, float], message: str
@@ -587,9 +606,10 @@ def test_interpolate_returns_the_clipped_minimum_of_the_quadratic(
     ("params", "message"),
     [
         ({"max_iter": 0, "tol": 0.0}, "max_iter must be >= 1, got 0."),
-        ({"max_iter": 1, "tol": -1.0}, "tol must be >= 0, got -1.0."),
+        ({"max_iter": 1, "tol": -1.0}, "tol must be finite and >= 0, got -1.0."),
+        ({"max_iter": 1, "tol": np.nan}, "tol must be finite and >= 0, got nan."),
     ],
-    ids=["max-iter", "tol"],
+    ids=["max-iter", "tol", "tol-nan"],
 )
 def test_check_lbfgs_params_with_invalid_value_raises_value_error(
     params: dict[str, float], message: str
@@ -967,13 +987,21 @@ _VALID_SGD_PARAMS = {
 @pytest.mark.parametrize(
     ("name", "value", "message"),
     [
-        ("learning_rate", 0.0, "learning_rate must be > 0, got 0.0."),
+        ("learning_rate", 0.0, "learning_rate must be finite and > 0, got 0.0."),
         ("batch_size", 0, "batch_size must be >= 1, got 0."),
         ("max_iter", 0, "max_iter must be >= 1, got 0."),
-        ("tol", -1.0, "tol must be >= 0, got -1.0."),
+        ("tol", -1.0, "tol must be finite and >= 0, got -1.0."),
+        ("tol", np.nan, "tol must be finite and >= 0, got nan."),
         ("n_iter_no_change", 0, "n_iter_no_change must be >= 1, got 0."),
     ],
-    ids=["learning-rate", "batch-size", "max-iter", "tol", "n-iter-no-change"],
+    ids=[
+        "learning-rate",
+        "batch-size",
+        "max-iter",
+        "tol",
+        "tol-nan",
+        "n-iter-no-change",
+    ],
 )
 def test_check_sgd_params_with_invalid_value_raises_value_error(
     name: str, value: float, message: str

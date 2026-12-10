@@ -1174,10 +1174,10 @@ def test_sgd_with_a_huge_learning_rate_raises_value_error() -> None:
 @pytest.mark.parametrize(
     ("params", "message"),
     [
-        ({"learning_rate": 0.0}, "learning_rate must be > 0, got 0.0."),
+        ({"learning_rate": 0.0}, "learning_rate must be finite and > 0, got 0.0."),
         ({"batch_size": 0}, "batch_size must be >= 1, got 0."),
         ({"max_iter": 0}, "max_iter must be >= 1, got 0."),
-        ({"tol": -1.0}, "tol must be >= 0, got -1.0."),
+        ({"tol": -1.0}, "tol must be finite and >= 0, got -1.0."),
         ({"n_iter_no_change": 0}, "n_iter_no_change must be >= 1, got 0."),
         (
             {"random_state": "seed"},
@@ -1387,12 +1387,12 @@ def test_multiclass_adding_the_same_parameters_to_every_class_changes_nothing(
         ({"alpha": float("inf")}, "alpha must be finite and >= 0"),
         (
             {"solver": "gradient_descent", "learning_rate": 0.0},
-            "learning_rate must be > 0",
+            "learning_rate must be finite and > 0",
         ),
         ({"solver": "lbfgs", "max_iter": 0}, "max_iter must be >= 1"),
-        ({"solver": "lbfgs", "tol": -1.0}, "tol must be >= 0"),
+        ({"solver": "lbfgs", "tol": -1.0}, "tol must be finite and >= 0"),
         ({"solver": "gradient_descent", "max_iter": 0}, "max_iter must be >= 1"),
-        ({"solver": "gradient_descent", "tol": -1.0}, "tol must be >= 0"),
+        ({"solver": "gradient_descent", "tol": -1.0}, "tol must be finite and >= 0"),
     ],
     ids=[
         "alpha-negative",

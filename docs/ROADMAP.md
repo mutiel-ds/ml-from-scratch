@@ -108,7 +108,8 @@ estimator.
 | L-BFGS offered in `LogisticRegression` through a `solver` hyperparameter (`"lbfgs"`, the default, or `"gradient_descent"`) | `mlfs.linear_model` | Done |
 | L-BFGS offered in `LinearRegression` and `Ridge` through `solver="lbfgs"`; the closed-form solvers stay the defaults | `mlfs.linear_model` | Done |
 | Mini-batch stochastic gradient descent as a shared solver (`sgd`, `check_sgd_params`): shuffled batches each epoch, stopping when the loss stops improving by `tol` for `n_iter_no_change` epochs, as in scikit-learn | `mlfs.utils._optimize` | Done |
-| SGD offered in the estimators (`solver="sgd"` with `batch_size`, `n_iter_no_change` and `random_state`) | `mlfs.linear_model` | Planned |
+| SGD offered in `LinearRegression`, `Ridge` and `LogisticRegression` through `solver="sgd"` (with `batch_size`, `n_iter_no_change` and `random_state`); the previous defaults are unchanged | `mlfs.linear_model` | Done |
+| The shared solver checks reject a NaN or infinite `learning_rate` or `tol` | `mlfs.utils._optimize` | Done |
 | Standardization transformer (`StandardScaler`) | `mlfs.preprocessing` | Done |
 | One-vs-rest wrapper for any binary classifier | `mlfs.multiclass` | Done |
 | `check_estimator` also checks classifiers on three classes (`check_classifier_multiclass`), with `expected_failed_checks` for combinations that cannot pass by design | `mlfs.utils.estimator_checks` | Done |
@@ -189,3 +190,16 @@ compares loss values, L-BFGS cannot reach a gradient norm much below `1e-9`:
 past that point a step lowers the loss by less than float64 rounding, so a
 tighter `tol` ends with a `ConvergenceWarning`. An approximate Wolfe
 condition (Hager and Zhang) would remove that limit if it ever matters.
+
+SGD is offered for completeness and for data too large for a full gradient,
+not for speed: on the small data in the examples it is much slower than
+L-BFGS and the closed forms. A mini-batch gradient averages the data term over
+the batch but keeps the penalty's `1/n` with the full number of samples, so
+the batch gradients are unbiased estimates of the full one and an epoch
+penalizes as much as a full-gradient step. A batch of every sample uses the
+data in its original order, so SGD with one batch per epoch matches gradient
+descent exactly. Its stopping rule follows scikit-learn: `tol` is the smallest
+drop of the full loss that counts as an improvement, not a gradient norm,
+because with a constant step the weights keep moving around the minimum on
+noisy data. The mutation results for the linear models above predate SGD and
+need a re-run.

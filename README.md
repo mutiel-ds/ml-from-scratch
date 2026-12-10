@@ -61,18 +61,19 @@ print(r2_score(y, model.predict(X)))  # 1.0
 ```
 
 [`examples/linear_regression.py`](examples/linear_regression.py) compares the
-closed-form solver, gradient descent, L-BFGS and a by-hand implementation, and
-times them against scikit-learn.
+closed-form solver, gradient descent, L-BFGS, mini-batch SGD and a by-hand
+implementation, shows how the SGD step size affects accuracy, and times them
+against scikit-learn.
 
 [`examples/ridge.py`](examples/ridge.py) shows how ridge shrinks the weights,
-why it stays stable with nearly collinear features, and benchmarks its four
-solvers (`solve`, augmented `lstsq`, gradient descent and L-BFGS).
+why it stays stable with nearly collinear features, and benchmarks its five
+solvers (`solve`, augmented `lstsq`, gradient descent, L-BFGS and SGD).
 
 [`examples/logistic_regression.py`](examples/logistic_regression.py) classifies
 string labels with two and three classes (softmax), shows the effect of
 regularization and feature scaling, explains why separable data needs
-`alpha > 0`, and benchmarks the L-BFGS and gradient descent solvers against
-scikit-learn.
+`alpha > 0`, and benchmarks the L-BFGS, gradient descent and SGD solvers
+against scikit-learn.
 
 [`examples/knn.py`](examples/knn.py) shows the bias/variance trade-off in
 `n_neighbors` and why distance-based models need scaled features.

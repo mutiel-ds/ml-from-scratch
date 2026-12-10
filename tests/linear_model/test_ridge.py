@@ -573,7 +573,7 @@ def test_refit_with_closed_form_after_lbfgs_clears_n_iter(solver: str) -> None:
     ("params", "message"),
     [
         ({"max_iter": 0}, "max_iter must be >= 1, got 0."),
-        ({"tol": -1.0}, "tol must be >= 0, got -1.0."),
+        ({"tol": -1.0}, "tol must be finite and >= 0, got -1.0."),
     ],
     ids=["max-iter", "tol"],
 )
@@ -840,10 +840,10 @@ def test_sgd_warning_points_at_the_callers_fit_line() -> None:
 @pytest.mark.parametrize(
     ("params", "message"),
     [
-        ({"learning_rate": 0.0}, "learning_rate must be > 0, got 0.0."),
+        ({"learning_rate": 0.0}, "learning_rate must be finite and > 0, got 0.0."),
         ({"batch_size": 0}, "batch_size must be >= 1, got 0."),
         ({"max_iter": 0}, "max_iter must be >= 1, got 0."),
-        ({"tol": -1.0}, "tol must be >= 0, got -1.0."),
+        ({"tol": -1.0}, "tol must be finite and >= 0, got -1.0."),
         ({"n_iter_no_change": 0}, "n_iter_no_change must be >= 1, got 0."),
         (
             {"random_state": "seed"},
@@ -927,9 +927,9 @@ def test_fit_with_zero_tol_is_accepted() -> None:
                 "('solve', 'lstsq', 'gradient_descent', 'lbfgs', 'sgd'), got 'svd'."
             ),
         ),
-        ({"learning_rate": 0.0}, "learning_rate must be > 0"),
+        ({"learning_rate": 0.0}, "learning_rate must be finite and > 0"),
         ({"max_iter": 0}, "max_iter must be >= 1"),
-        ({"tol": -1.0}, "tol must be >= 0"),
+        ({"tol": -1.0}, "tol must be finite and >= 0"),
     ],
     ids=["alpha-negative", "alpha-nan", "alpha-inf", "solver", "lr", "max-iter", "tol"],
 )

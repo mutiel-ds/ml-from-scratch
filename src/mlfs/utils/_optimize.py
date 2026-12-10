@@ -33,23 +33,25 @@ def check_gradient_descent_params(
     Parameters
     ----------
     learning_rate : float
-        Step size; must be ``> 0``.
+        Step size; must be finite and ``> 0``.
     max_iter : int
         Maximum number of updates; must be ``>= 1``.
     tol : float
-        Gradient-norm threshold; must be ``>= 0``.
+        Gradient-norm threshold; must be finite and ``>= 0``.
 
     Raises
     ------
     ValueError
         If any of the values is out of range.
     """
-    if learning_rate <= 0:
-        raise ValueError(f"learning_rate must be > 0, got {learning_rate}.")
+    # Checking isfinite first also rejects NaN, which would slip through a
+    # plain range check because every comparison with NaN is False.
+    if not np.isfinite(learning_rate) or learning_rate <= 0:
+        raise ValueError(f"learning_rate must be finite and > 0, got {learning_rate}.")
     if max_iter < 1:
         raise ValueError(f"max_iter must be >= 1, got {max_iter}.")
-    if tol < 0:
-        raise ValueError(f"tol must be >= 0, got {tol}.")
+    if not np.isfinite(tol) or tol < 0:
+        raise ValueError(f"tol must be finite and >= 0, got {tol}.")
 
 
 def gradient_descent(
@@ -173,7 +175,7 @@ def check_lbfgs_params(max_iter: int, tol: float) -> None:
     max_iter : int
         Maximum number of iterations; must be ``>= 1``.
     tol : float
-        Gradient-norm threshold; must be ``>= 0``.
+        Gradient-norm threshold; must be finite and ``>= 0``.
 
     Raises
     ------
@@ -182,8 +184,8 @@ def check_lbfgs_params(max_iter: int, tol: float) -> None:
     """
     if max_iter < 1:
         raise ValueError(f"max_iter must be >= 1, got {max_iter}.")
-    if tol < 0:
-        raise ValueError(f"tol must be >= 0, got {tol}.")
+    if not np.isfinite(tol) or tol < 0:
+        raise ValueError(f"tol must be finite and >= 0, got {tol}.")
 
 
 LossAndGradient = Callable[[FloatArray], tuple[float, FloatArray]]
@@ -462,13 +464,13 @@ def check_sgd_params(
     Parameters
     ----------
     learning_rate : float
-        Step size; must be ``> 0``.
+        Step size; must be finite and ``> 0``.
     batch_size : int
         Samples per update; must be ``>= 1``.
     max_iter : int
         Maximum number of epochs; must be ``>= 1``.
     tol : float
-        Minimum improvement of the loss; must be ``>= 0``.
+        Minimum improvement of the loss; must be finite and ``>= 0``.
     n_iter_no_change : int
         Epochs without improvement before stopping; must be ``>= 1``.
 
