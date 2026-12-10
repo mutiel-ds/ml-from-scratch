@@ -81,9 +81,11 @@ estimator. The rules:
 6. Iterative solvers come from `mlfs.utils._optimize`: `gradient_descent`
    (with `check_gradient_descent_params`) takes the gradient of your loss;
    `lbfgs` (with `check_lbfgs_params`) takes a function returning the loss
-   and its gradient, and needs no learning rate. Call them directly from
-   `fit`, so their `ConvergenceWarning` points at the user's line. Do not
-   write a new loop.
+   and its gradient, and needs no learning rate; `sgd` (with
+   `check_sgd_params`) takes the full loss, a gradient over a batch of sample
+   indices, and a generator from `check_random_state(self.random_state)`.
+   Call them directly from `fit`, so their `ConvergenceWarning` points at the
+   user's line. Do not write a new loop.
 7. NumPy is the only runtime dependency. Do not import scikit-learn, SciPy or
    anything else from `src/`.
 8. Prefer vectorized NumPy over Python loops over samples. Prefer numerically

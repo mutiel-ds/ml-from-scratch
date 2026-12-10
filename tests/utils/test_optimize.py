@@ -8,15 +8,17 @@ import numpy as np
 import pytest
 from scipy.optimize import minimize, rosen, rosen_der
 
-from mlfs._typing import FloatArray
+from mlfs._typing import FloatArray, NDArray
 from mlfs.exceptions import ConvergenceWarning
 from mlfs.utils._optimize import (
     _interpolate,
     _line_search,
     check_gradient_descent_params,
     check_lbfgs_params,
+    check_sgd_params,
     gradient_descent,
     lbfgs,
+    sgd,
 )
 
 
@@ -598,3 +600,388 @@ def test_check_lbfgs_params_with_invalid_value_raises_value_error(
 
 def test_check_lbfgs_params_accepts_the_boundaries() -> None:
     check_lbfgs_params(max_iter=1, tol=0.0)
+
+
+# --- sgd: known answers -----------------------------------------------------
+# Unless a test says otherwise, every sample has the loss used above,
+# 1/2 * (theta - 3)^2, so every batch has the gradient theta - 3.
+
+
+def _half_squared_distance_to_three(theta: FloatArray) -> float:
+    return float(0.5 * np.sum((theta - 3.0) ** 2))
+
+
+def _batch_gradient_towards_three(
+    theta: FloatArray, batch: NDArray[np.intp]
+) -> FloatArray:
+    return theta - 3.0
+
+
+def _sgd(**overrides: object) -> tuple[FloatArray, int]:
+    """Run sgd on the loss towards three, with small defaults to override."""
+    arguments: dict[str, object] = {
+        "loss": _half_squared_distance_to_three,
+        "gradient": _batch_gradient_towards_three,
+        "initial": np.zeros(1),
+        "n_samples": 4,
+        "learning_rate": 0.5,
+        "batch_size": 4,
+        "max_iter": 100,
+        "tol": 1e-6,
+        "n_iter_no_change": 2,
+        "rng": np.random.default_rng(0),
+    }
+    arguments.update(overrides)
+    return sgd(**arguments)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("batch_size", [4, 100], ids=["all-samples", "more"])
+def test_sgd_with_one_batch_per_epoch_is_gradient_descent(batch_size: int) -> None:
+    with pytest.warns(ConvergenceWarning):
+        params, n_iter = _sgd(batch_size=batch_size, max_iter=2)
+
+    # One update per epoch, as in gradient descent with learning_rate 0.5:
+    # theta_1 = 0 - 0.5 * (0 - 3) = 1.5; theta_2 = 1.5 - 0.5 * (1.5 - 3) = 2.25
+    np.testing.assert_allclose(params, [2.25])
+    assert n_iter == 2
+
+
+def test_sgd_makes_one_update_per_batch() -> None:
+    with pytest.warns(ConvergenceWarning):
+        params, _ = _sgd(batch_size=2, max_iter=1)
+
+    # Four samples in batches of 2: two updates in the epoch, each halving
+    # the distance to 3: 0 -> 1.5 -> 2.25
+    np.testing.assert_allclose(params, [2.25])
+
+
+def test_sgd_splits_each_shuffled_epoch_into_consecutive_batches() -> None:
+    batches: list[NDArray[np.intp]] = []
+
+    def record(theta: FloatArray, batch: NDArray[np.intp]) -> FloatArray:
+        batches.append(batch)
+        return np.zeros_like(theta)
+
+    with pytest.warns(ConvergenceWarning):
+        _sgd(
+            gradient=record, n_samples=5, batch_size=2, max_iter=1, n_iter_no_change=100
+        )
+
+    # 5 samples in batches of 2 give sizes 2, 2, 1, covering each sample once
+    assert [len(batch) for batch in batches] == [2, 2, 1]
+    assert sorted(np.concatenate(batches).tolist()) == [0, 1, 2, 3, 4]
+
+
+def test_sgd_shuffles_the_samples_again_every_epoch() -> None:
+    batches: list[NDArray[np.intp]] = []
+
+    def record(theta: FloatArray, batch: NDArray[np.intp]) -> FloatArray:
+        batches.append(batch)
+        return np.zeros_like(theta)
+
+    with pytest.warns(ConvergenceWarning):
+        _sgd(
+            gradient=record, n_samples=8, batch_size=8, max_iter=2, n_iter_no_change=100
+        )
+
+    # each epoch is one batch holding all 8 samples, in a new random order
+    assert sorted(batches[0].tolist()) == sorted(batches[1].tolist())
+    assert batches[0].tolist() != batches[1].tolist()
+
+
+def test_sgd_with_the_same_generator_seed_is_reproducible() -> None:
+    batches: list[list[int]] = []
+
+    def record(theta: FloatArray, batch: NDArray[np.intp]) -> FloatArray:
+        batches.append(batch.tolist())
+        return np.zeros_like(theta)
+
+    with pytest.warns(ConvergenceWarning):
+        _sgd(
+            gradient=record, n_samples=8, batch_size=8, max_iter=1, n_iter_no_change=100
+        )
+    with pytest.warns(ConvergenceWarning):
+        _sgd(
+            gradient=record, n_samples=8, batch_size=8, max_iter=1, n_iter_no_change=100
+        )
+
+    assert batches[0] == batches[1]
+
+
+def test_sgd_batch_gradient_sees_only_its_own_samples() -> None:
+    # Sample i pulls theta to targets[i]. With step 1 and one sample per
+    # batch, each update jumps to that sample's target, so after one epoch
+    # theta is the target of whichever sample came last: 0 or 4, never 2.
+    targets = np.array([0.0, 4.0])
+
+    def gradient(theta: FloatArray, batch: NDArray[np.intp]) -> FloatArray:
+        return theta - float(targets[batch].mean())
+
+    with pytest.warns(ConvergenceWarning):
+        params, _ = _sgd(
+            gradient=gradient, n_samples=2, learning_rate=1.0, batch_size=1, max_iter=1
+        )
+
+    assert params[0] in (0.0, 4.0)
+
+
+def test_sgd_does_not_modify_initial() -> None:
+    initial = np.array([3.0])
+
+    params, _ = _sgd(initial=initial)
+    params[0] = 99.0
+
+    np.testing.assert_array_equal(initial, [3.0])
+
+
+# --- sgd: stopping rule -----------------------------------------------------
+
+
+def _scripted_losses(values: list[float]) -> Callable[[FloatArray], float]:
+    """A loss that returns the given values, one per epoch, in order.
+
+    sgd first reads the loss at the start; 10 is above every scripted value,
+    so the warning about a loss that rose never applies.
+    """
+    remaining = iter([10.0, *values])
+    return lambda theta: next(remaining)
+
+
+def _no_gradient(theta: FloatArray, batch: NDArray[np.intp]) -> FloatArray:
+    return np.zeros_like(theta)
+
+
+@pytest.mark.parametrize(
+    ("losses", "expected_epochs"),
+    [
+        # A drop of exactly tol = 0.5 (4 -> 3.5) still counts as an
+        # improvement; then two epochs at 3.5 do not improve: stop after 5.
+        ([5.0, 4.0, 3.5, 3.5, 3.5, 3.5], 5),
+        # An improvement (5 -> 4) resets the count: 5, 5 (one), 4 (reset),
+        # 4 (one), 4 (two): stop after 5, not 4.
+        ([5.0, 5.0, 4.0, 4.0, 4.0, 4.0], 5),
+        # A worse epoch does not become the best: after 5, 6 (one), 4.8 is
+        # not 0.5 below 5 (two): stop after 3.
+        ([5.0, 6.0, 4.8, 4.0, 3.0, 2.0], 3),
+    ],
+    ids=["drop-equal-to-tol", "improvement-resets", "best-is-the-minimum"],
+)
+def test_sgd_stops_after_n_iter_no_change_epochs_without_improvement(
+    losses: list[float], expected_epochs: int
+) -> None:
+    _, n_iter = _sgd(
+        loss=_scripted_losses(losses),
+        gradient=_no_gradient,
+        tol=0.5,
+        n_iter_no_change=2,
+    )
+
+    assert n_iter == expected_epochs
+
+
+def test_sgd_starting_at_the_minimum_stops_after_n_iter_no_change_more_epochs() -> None:
+    # the loss is 0 every epoch: the first sets the best, the next 3 do not
+    # improve on it
+    params, n_iter = _sgd(initial=np.array([3.0]), n_iter_no_change=3)
+
+    np.testing.assert_allclose(params, [3.0])
+    assert n_iter == 4
+
+
+# --- sgd: reference ---------------------------------------------------------
+
+
+def _least_squares(
+    noise: float,
+) -> tuple[
+    Callable[[FloatArray], float],
+    Callable[[FloatArray, NDArray[np.intp]], FloatArray],
+    FloatArray,
+]:
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(200, 3))
+    y = X @ np.array([1.0, -2.0, 0.5]) + noise * rng.normal(size=200)
+
+    def loss(w: FloatArray) -> float:
+        residuals = X @ w - y
+        return float(residuals @ residuals) / (2 * len(y))
+
+    def gradient(w: FloatArray, batch: NDArray[np.intp]) -> FloatArray:
+        X_batch = X[batch]
+        result: FloatArray = X_batch.T @ (X_batch @ w - y[batch]) / len(batch)
+        return result
+
+    exact: FloatArray = np.linalg.lstsq(X, y, rcond=None)[0]
+    return loss, gradient, exact
+
+
+def test_sgd_on_noiseless_least_squares_reaches_the_exact_weights() -> None:
+    loss, gradient, exact = _least_squares(noise=0.0)
+
+    params, _ = _sgd(
+        loss=loss,
+        gradient=gradient,
+        initial=np.zeros(3),
+        n_samples=200,
+        learning_rate=0.1,
+        batch_size=10,
+        tol=1e-12,
+    )
+
+    # Every sample is fitted exactly at the minimum, so every batch gradient
+    # vanishes there and a constant step converges to it.
+    np.testing.assert_allclose(params, exact, rtol=0, atol=1e-6)
+
+
+def test_sgd_on_noisy_least_squares_settles_near_the_exact_weights() -> None:
+    loss, gradient, exact = _least_squares(noise=0.5)
+
+    params, _ = _sgd(
+        loss=loss,
+        gradient=gradient,
+        initial=np.zeros(3),
+        n_samples=200,
+        learning_rate=0.01,
+        batch_size=10,
+        tol=1e-8,
+        n_iter_no_change=5,
+    )
+
+    # With noise the batch gradients do not vanish at the minimum, so a
+    # constant step keeps the weights moving around it, by an amount that
+    # grows with the step: about 1e-3 here.
+    np.testing.assert_allclose(params, exact, rtol=0, atol=1e-2)
+
+
+# --- sgd: failure modes -----------------------------------------------------
+
+
+def test_sgd_without_enough_epochs_warns() -> None:
+    message = (
+        "SGD did not converge within max_iter=2 epochs. Increase max_iter, or "
+        "lower learning_rate or tol, or scale the features."
+    )
+    with pytest.warns(ConvergenceWarning, match=_exactly(message)):
+        _sgd(max_iter=2)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        # theta - 3 doubles and flips sign every update, so it overflows; a
+        # long patience keeps the rising loss from stopping it first
+        {"learning_rate": 3.0, "max_iter": 10_000, "n_iter_no_change": 10_000},
+        # the weights stay finite but the loss is not
+        {"loss": lambda theta: np.nan},
+    ],
+    ids=["weights", "loss"],
+)
+def test_sgd_that_diverges_raises_value_error(overrides: dict[str, object]) -> None:
+    message = (
+        "SGD diverged: the weights or the loss are not finite. "
+        "Use a smaller learning_rate or scale the features."
+    )
+    with pytest.raises(ValueError, match=_exactly(message)):
+        _sgd(**overrides)
+
+
+def test_sgd_that_stops_with_a_higher_loss_than_at_the_start_warns() -> None:
+    # Step 2.5 multiplies theta - 3 by 1 - 2.5 = -1.5 each epoch (one batch):
+    # the loss rises from 4.5, so epochs 2 and 3 do not improve and fitting
+    # stops, at theta = 3 - 3 * (-1.5)^3 = 13.125, worse than where it began.
+    message = (
+        "SGD stopped with a higher loss than it started with, so it did not "
+        "converge. Use a smaller learning_rate or scale the features."
+    )
+    with pytest.warns(ConvergenceWarning, match=_exactly(message)):
+        params, n_iter = _sgd(learning_rate=2.5)
+
+    np.testing.assert_allclose(params, [13.125])
+    assert n_iter == 3
+
+
+def _fit_with_sgd_out_of_epochs() -> None:
+    """Stand-in for an estimator's ``fit``, which calls the helper directly."""
+    sgd(
+        _half_squared_distance_to_three,
+        _batch_gradient_towards_three,
+        np.zeros(1),
+        4,
+        learning_rate=0.5,
+        batch_size=4,
+        max_iter=1,
+        tol=1e-6,
+        n_iter_no_change=2,
+        rng=np.random.default_rng(0),
+    )
+
+
+def _fit_with_sgd_too_large_a_step() -> None:
+    sgd(
+        _half_squared_distance_to_three,
+        _batch_gradient_towards_three,
+        np.zeros(1),
+        4,
+        learning_rate=2.5,
+        batch_size=4,
+        max_iter=100,
+        tol=1e-6,
+        n_iter_no_change=2,
+        rng=np.random.default_rng(0),
+    )
+
+
+@pytest.mark.skipif(
+    "mutmut" in sys.modules, reason="mutmut's trampoline changes the call stack"
+)
+@pytest.mark.parametrize(
+    "fit",
+    [_fit_with_sgd_out_of_epochs, _fit_with_sgd_too_large_a_step],
+    ids=["max-iter", "loss-rose"],
+)
+def test_sgd_warning_points_at_the_line_that_called_fit(
+    fit: Callable[[], None],
+) -> None:
+    call_line = sys._getframe().f_lineno + 2  # the fit() line
+    with pytest.warns(ConvergenceWarning) as record:
+        fit()
+
+    # stacklevel=3 skips sgd and "fit", landing on the user's line
+    assert record[0].filename == __file__
+    assert record[0].lineno == call_line
+
+
+# --- check_sgd_params --------------------------------------------------------
+
+_VALID_SGD_PARAMS = {
+    "learning_rate": 0.1,
+    "batch_size": 1,
+    "max_iter": 1,
+    "tol": 0.0,
+    "n_iter_no_change": 1,
+}
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "message"),
+    [
+        ("learning_rate", 0.0, "learning_rate must be > 0, got 0.0."),
+        ("batch_size", 0, "batch_size must be >= 1, got 0."),
+        ("max_iter", 0, "max_iter must be >= 1, got 0."),
+        ("tol", -1.0, "tol must be >= 0, got -1.0."),
+        ("n_iter_no_change", 0, "n_iter_no_change must be >= 1, got 0."),
+    ],
+    ids=["learning-rate", "batch-size", "max-iter", "tol", "n-iter-no-change"],
+)
+def test_check_sgd_params_with_invalid_value_raises_value_error(
+    name: str, value: float, message: str
+) -> None:
+    params = {**_VALID_SGD_PARAMS, name: value}
+
+    with pytest.raises(ValueError, match=_exactly(message)):
+        check_sgd_params(**params)  # type: ignore[arg-type]
+
+
+def test_check_sgd_params_accepts_the_boundaries() -> None:
+    # smallest valid batch, epochs, patience and tol; any positive step
+    check_sgd_params(**_VALID_SGD_PARAMS)  # type: ignore[arg-type]

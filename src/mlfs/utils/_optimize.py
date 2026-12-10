@@ -12,14 +12,16 @@ from collections.abc import Callable
 
 import numpy as np
 
-from mlfs._typing import FloatArray
+from mlfs._typing import FloatArray, NDArray
 from mlfs.exceptions import ConvergenceWarning
 
 __all__ = [
     "check_gradient_descent_params",
     "check_lbfgs_params",
+    "check_sgd_params",
     "gradient_descent",
     "lbfgs",
+    "sgd",
 ]
 
 
@@ -446,3 +448,193 @@ def _interpolate(
     offset = -d_low / (2.0 * curvature)
     lower, upper = sorted((0.1 * width, 0.9 * width))
     return a_low + min(max(offset, lower), upper)
+
+
+def check_sgd_params(
+    learning_rate: float,
+    batch_size: int,
+    max_iter: int,
+    tol: float,
+    n_iter_no_change: int,
+) -> None:
+    """Validate the hyperparameters of :func:`sgd`.
+
+    Parameters
+    ----------
+    learning_rate : float
+        Step size; must be ``> 0``.
+    batch_size : int
+        Samples per update; must be ``>= 1``.
+    max_iter : int
+        Maximum number of epochs; must be ``>= 1``.
+    tol : float
+        Minimum improvement of the loss; must be ``>= 0``.
+    n_iter_no_change : int
+        Epochs without improvement before stopping; must be ``>= 1``.
+
+    Raises
+    ------
+    ValueError
+        If any of the values is out of range.
+    """
+    check_gradient_descent_params(learning_rate, max_iter, tol)
+    if batch_size < 1:
+        raise ValueError(f"batch_size must be >= 1, got {batch_size}.")
+    if n_iter_no_change < 1:
+        raise ValueError(f"n_iter_no_change must be >= 1, got {n_iter_no_change}.")
+
+
+def sgd(
+    loss: Callable[[FloatArray], float],
+    gradient: Callable[[FloatArray, NDArray[np.intp]], FloatArray],
+    initial: FloatArray,
+    n_samples: int,
+    *,
+    learning_rate: float,
+    batch_size: int,
+    max_iter: int,
+    tol: float,
+    n_iter_no_change: int,
+    rng: np.random.Generator,
+) -> tuple[FloatArray, int]:
+    r"""Minimize an average loss by mini-batch stochastic gradient descent.
+
+    Each epoch shuffles the samples and splits them into consecutive batches
+    :math:`B` of ``batch_size`` samples (the last one may be smaller). Each
+    batch makes one update with the gradient of the average loss over the
+    batch only:
+
+    .. math::
+
+        \theta \leftarrow \theta - \eta \, \nabla L_B(\theta),
+        \qquad
+        L_B(\theta) = \frac{1}{\lvert B \rvert} \sum_{i \in B} \ell_i(\theta).
+
+    That gradient is a noisy but unbiased estimate of the full gradient, and
+    much cheaper on large data. With a constant step :math:`\eta` the noise
+    keeps the parameters moving around the minimum, so the gradient norm is
+    not a useful stopping rule. As in scikit-learn, the full loss is computed
+    after each epoch, and fitting stops when it has not fallen below the best
+    loss so far minus ``tol`` for ``n_iter_no_change`` epochs in a row. With
+    ``batch_size >= n_samples`` every epoch is one step of
+    :func:`gradient_descent`.
+
+    Call it directly from the estimator's ``fit``: the warning uses
+    ``stacklevel=3`` so that it points at the user's ``fit(...)`` line.
+
+    Parameters
+    ----------
+    loss : callable
+        Maps parameters of shape ``(n_params,)`` to the average loss over all
+        samples.
+    gradient : callable
+        Maps parameters and an integer array of sample indices to the
+        gradient of the average loss over those samples, with the shape of the
+        parameters.
+    initial : ndarray of shape (n_params,)
+        Starting parameters. Not modified.
+    n_samples : int
+        Number of training samples; batches index ``range(n_samples)``.
+    learning_rate : float
+        Step size :math:`\eta`.
+    batch_size : int
+        Samples per update. Values above ``n_samples`` use all of them.
+    max_iter : int
+        Maximum number of epochs (passes over the data).
+    tol : float
+        Smallest decrease of the loss that counts as an improvement.
+    n_iter_no_change : int
+        Number of epochs in a row without improvement that stops fitting.
+    rng : numpy.random.Generator
+        Shuffles the samples; build it from the estimator's ``random_state``
+        with :func:`~mlfs.utils.validation.check_random_state`.
+
+    Returns
+    -------
+    params : ndarray of shape (n_params,)
+        The final parameters.
+    n_iter : int
+        The number of epochs run.
+
+    Raises
+    ------
+    ValueError
+        If the parameters or the loss stop being finite (the learning rate is
+        too large).
+
+    Warns
+    -----
+    ConvergenceWarning
+        If ``max_iter`` epochs ended before the stopping rule was met, or if
+        fitting stopped with a higher loss than at ``initial`` (the learning
+        rate is too large).
+
+    Examples
+    --------
+    Every sample pulls :math:`\theta` towards 3, with loss
+    :math:`\ell_i(\theta) = \frac{1}{2}(\theta - 3)^2`. A step of 1 lands on
+    the minimum at the first update, and the loss then stays at 0: one
+    improving epoch and two without improvement stop fitting.
+
+    >>> import numpy as np
+    >>> from mlfs.utils._optimize import sgd
+    >>> params, n_iter = sgd(
+    ...     lambda theta: float(0.5 * np.sum((theta - 3) ** 2)),
+    ...     lambda theta, batch: theta - 3,
+    ...     np.zeros(1),
+    ...     n_samples=4,
+    ...     learning_rate=1.0,
+    ...     batch_size=2,
+    ...     max_iter=100,
+    ...     tol=1e-6,
+    ...     n_iter_no_change=2,
+    ...     rng=np.random.default_rng(0),
+    ... )
+    >>> params, n_iter
+    (array([3.]), 3)
+    """
+    params = initial.copy()
+    start_loss = loss(params)
+    best_loss = np.inf
+    no_improvement = 0
+
+    # A learning rate that is too large makes the parameters overflow; that
+    # is reported below as an error, so NumPy's warnings would only be noise.
+    with np.errstate(over="ignore", invalid="ignore"):
+        for epoch in range(1, max_iter + 1):
+            order = rng.permutation(n_samples)
+            for start in range(0, n_samples, batch_size):
+                params = params - learning_rate * gradient(
+                    params, order[start : start + batch_size]
+                )
+            epoch_loss = loss(params)
+            if not (np.all(np.isfinite(params)) and np.isfinite(epoch_loss)):
+                raise ValueError(
+                    "SGD diverged: the weights or the loss are not finite. "
+                    "Use a smaller learning_rate or scale the features."
+                )
+            if epoch_loss > best_loss - tol:
+                no_improvement += 1
+            else:
+                no_improvement = 0
+            best_loss = min(best_loss, epoch_loss)
+            if no_improvement >= n_iter_no_change:
+                # A loss that keeps rising also stops "improving", so a step
+                # that is too large would otherwise end here silently.
+                if epoch_loss > start_loss:
+                    warnings.warn(
+                        "SGD stopped with a higher loss than it started with, "
+                        "so it did not converge. Use a smaller learning_rate "
+                        "or scale the features.",
+                        ConvergenceWarning,
+                        stacklevel=3,
+                    )
+                return params, epoch
+
+    warnings.warn(
+        f"SGD did not converge within max_iter={max_iter} epochs. Increase "
+        "max_iter, or lower learning_rate or tol, or scale the features.",
+        ConvergenceWarning,
+        stacklevel=3,
+    )
+    return params, max_iter

@@ -107,7 +107,8 @@ estimator.
 | L-BFGS with a strong Wolfe line search as a shared solver (`lbfgs`, `check_lbfgs_params`), tested against SciPy | `mlfs.utils._optimize` | Done |
 | L-BFGS offered in `LogisticRegression` through a `solver` hyperparameter (`"lbfgs"`, the default, or `"gradient_descent"`) | `mlfs.linear_model` | Done |
 | L-BFGS offered in `LinearRegression` and `Ridge` through `solver="lbfgs"`; the closed-form solvers stay the defaults | `mlfs.linear_model` | Done |
-| Mini-batch stochastic gradient descent with `random_state` | `mlfs.utils._optimize` | Planned |
+| Mini-batch stochastic gradient descent as a shared solver (`sgd`, `check_sgd_params`): shuffled batches each epoch, stopping when the loss stops improving by `tol` for `n_iter_no_change` epochs, as in scikit-learn | `mlfs.utils._optimize` | Done |
+| SGD offered in the estimators (`solver="sgd"` with `batch_size`, `n_iter_no_change` and `random_state`) | `mlfs.linear_model` | Planned |
 | Standardization transformer (`StandardScaler`) | `mlfs.preprocessing` | Done |
 | One-vs-rest wrapper for any binary classifier | `mlfs.multiclass` | Done |
 | `check_estimator` also checks classifiers on three classes (`check_classifier_multiclass`), with `expected_failed_checks` for combinations that cannot pass by design | `mlfs.utils.estimator_checks` | Done |
